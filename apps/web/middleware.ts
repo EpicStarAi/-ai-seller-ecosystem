@@ -91,3 +91,8 @@ export async function middleware(request: NextRequest) {
   return response;
 }
 
+// Next.js internals and static files must bypass the auth redirect entirely:
+// a 307 on /_next/static/* makes the browser parse the login HTML as JavaScript.
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml).*)"],
+};
