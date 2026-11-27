@@ -1,5 +1,18 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { authCookieOptions } from "@/lib/supabase/cookie-options";
+import { isCsrfExempt, isMutatingMethod, isSameOriginRequest } from "@/lib/security/csrf";
+
+// API routes that don't require authentication
+const PUBLIC_API_ROUTES = [
+  "/api/bot-replies/hook/",
+  "/api/auth/telegram",
+  "/api/health",
+];
+
+function isPublicApiRoute(pathname: string): boolean {
+  return PUBLIC_API_ROUTES.some((route) => pathname.startsWith(route));
+}
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({ request });
@@ -7,51 +20,74 @@ export async function middleware(request: NextRequest) {
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
   if (!url || !key) {
+    // For API routes, return JSON error
+    if (request.nextUrl.pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { error: "Сервис авторизации не настроен." },
+        { status: 503 }
+      );
+    }
     return new NextResponse("Authentication service is not configured.", { status: 503 });
   }
 
+  // Cross-site request forgery guard: with SameSite=None cookies a foreign page can
+  // send the session cookie, so mutating API routes must come from this origin.
+  if (request.nextUrl.pathname.startsWith("/api/") && isMutatingMethod(request.method) && !isCsrfExempt(request.nextUrl.pathname) && !isSameOriginRequest(request)) {
+    return NextResponse.json(
+      { error: "Запрос отклонён: Origin не совпадает с рабочим пространством." },
+      { status: 403 },
+    );
+  }
+
   const supabase = createServerClient(url, key, {
+    cookieOptions: authCookieOptions,
     cookies: {
       getAll() {
         return request.cookies.getAll();
       },
-      setAll(cookiesToSet, headers) {
+      setAll(cookiesToSet) {
         cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
         response = NextResponse.next({ request });
         cookiesToSet.forEach(({ name, value, options }) => {
           response.cookies.set(name, value, options);
         });
-        Object.entries(headers ?? {}).forEach(([name, value]) => {
-          response.headers.set(name, value);
-        });
       },
     },
   });
 
-  const { data, error } = await supabase.auth.getClaims();
-  const authenticated = !error && Boolean(data?.claims?.sub);
-  const isLogin = request.nextUrl.pathname === "/login";
-  const isAuthCallback = request.nextUrl.pathname.startsWith("/auth/callback");
-  const isBotWebhook = request.nextUrl.pathname.startsWith("/api/bot-replies/hook/");
+  // Use getUser() for proper session refresh (writes updated cookies)
+  const { data: { user }, error } = await supabase.auth.getUser();
+  const authenticated = !error && Boolean(user);
 
-  if (!authenticated && !isLogin && !isAuthCallback && !isBotWebhook) {
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin;
-    const loginUrl = new URL("/login", siteUrl);
-    loginUrl.searchParams.set("next", request.nextUrl.pathname);
-    return NextResponse.redirect(loginUrl);
+  const pathname = request.nextUrl.pathname;
+  const isLogin = pathname === "/login";
+  const isAuthCallback = pathname.startsWith("/auth/callback");
+  const isAuthSignout = pathname === "/auth/signout";
+  const isApiRoute = pathname.startsWith("/api/");
+
+  // Allow public routes
+  if (isLogin || isAuthCallback || isAuthSignout || isPublicApiRoute(pathname)) {
+    return response;
   }
 
-  if (authenticated && isLogin) {
+  // Handle unauthenticated requests
+  if (!authenticated) {
+    // For API routes: return 401 JSON (never redirect)
+    if (isApiRoute) {
+      return NextResponse.json(
+        { error: "Сессия истекла. Войдите снова." },
+        { status: 401 }
+      );
+    }
+
+    // For page routes: redirect to login (only for GET requests)
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin;
-    const destination = new URL("/", siteUrl);
-    return NextResponse.redirect(destination);
+    const loginUrl = new URL("/login", siteUrl);
+    // Only add next param for page routes
+    loginUrl.searchParams.set("next", pathname);
+    return NextResponse.redirect(loginUrl);
   }
 
   return response;
 }
 
-export const config = {
-  matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
-  ],
-};
