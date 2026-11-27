@@ -5,6 +5,7 @@ import IntegrationsPanel from "@/components/integrations-panel";
 import TelegramChannelsPanel from "@/components/telegram-channels-panel";
 import AutopostingPanel from "@/components/autoposting-panel";
 import ModerationPanel from "@/components/moderation-panel";
+import PublicationQueuePanel from "@/components/publication-queue-panel";
 import PromptLibraryPanel from "@/components/prompt-library-panel";
 import BotRepliesPanel from "@/components/bot-replies-panel";
 import TrafficPanel from "@/components/traffic-panel";
@@ -77,6 +78,7 @@ export default function Home() {
       const section = new URLSearchParams(window.location.search).get("section");
       if (section === "moderation") setActive("Модерация");
       if (section === "traffic") setActive("Трафик");
+      if (section === "autoposting") setActive("AI Автопостинг");
     } catch {}
   }, []);
   const [showAgentForm, setShowAgentForm] = useState(false);
@@ -116,7 +118,7 @@ export default function Home() {
     if (active === "Интеграции") return <IntegrationsPanel />;
     if (active === "Кампании") return <TelegramCampaignsPanel />;
     if (active === "Воронки") return <FunnelBuilder />;
-    if (active === "Telegram Workspace") return <TelegramChannelsPanel />;
+    if (active === "Telegram Workspace") return <><TelegramChannelsPanel /><PublicationQueuePanel /></>;
     if (active === "AI Автопостинг") return <AutopostingPanel />;
     if (active === "Модерация") return <ModerationPanel />;
     if (active === "Промпты") return <PromptLibraryPanel />;

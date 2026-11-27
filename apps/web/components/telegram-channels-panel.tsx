@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { AlertCircle, Bot as BotIcon, CheckCircle2, ExternalLink, LoaderCircle, Megaphone, Plus, RefreshCw, Trash2, Users } from "lucide-react";
 import TelegramMtprotoPanel from "./telegram-mtproto-panel";
 
@@ -23,6 +23,8 @@ export default function TelegramChannelsPanel() {
   const [botBusy, setBotBusy] = useState(false);
   const [botError, setBotError] = useState("");
   const [botNotice, setBotNotice] = useState("");
+  const channelInputRef = useRef<HTMLInputElement | null>(null);
+  const groupInputRef = useRef<HTMLInputElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -60,6 +62,13 @@ export default function TelegramChannelsPanel() {
     })();
     return () => { active = false; };
   }, [refresh]);
+
+  function focusChatInput(ref: RefObject<HTMLInputElement | null>) {
+    const input = ref.current;
+    if (!input) return;
+    input.scrollIntoView({ behavior: "smooth", block: "center" });
+    input.focus();
+  }
 
   function resolveBotLabel(list: Bot[], id: string) {
     const bot = list.find(item => item.id === id);
@@ -191,8 +200,9 @@ export default function TelegramChannelsPanel() {
     <section className="panel settings-panel">
       <div className="settings-panel-head"><span className="settings-icon"><Megaphone/></span><div><h2>Telegram-канал</h2><p>Создайте канал в Telegram и добавьте его сюда — бот должен быть администратором с правом публикации.</p></div></div>
       <div className="settings-telegram-note"><AlertCircle size={15}/><span>Создание канала: откройте Telegram → «Новая публикация» → «Новый канал», затем добавьте бота администратором и вставьте @username канала ниже.</span></div>
-      <div className="settings-actions" style={{ justifyContent: "flex-start", marginBottom: 16 }}>
+      <div className="settings-actions" style={{ justifyContent: "flex-start", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
         <a className="secondary-button" href={TELEGRAM_WEB_URL} target="_blank" rel="noopener noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: 7, textDecoration: "none" }}>Создать канал в Telegram <ExternalLink size={13}/></a>
+        <button className="secondary-button" type="button" onClick={() => focusChatInput(channelInputRef)}>ДОБАВИТЬ ТЕЛЕГРАМ КАНАЛ</button>
       </div>
       <form onSubmit={addChannel}>
         <div className="settings-form-grid">
@@ -202,7 +212,7 @@ export default function TelegramChannelsPanel() {
               {bots.map(bot => <option key={bot.id} value={bot.id}>{botName(bot.id)}</option>)}
             </select>
           </label>
-          <label>Публичный @username или chat_id<input value={channelChat} onChange={e => setChannelChat(e.target.value)} placeholder="@my_channel или -1001234567890" required/></label>
+          <label>Публичный @username или chat_id<input ref={channelInputRef} value={channelChat} onChange={e => setChannelChat(e.target.value)} placeholder="@my_channel или -1001234567890" required/></label>
         </div>
         <div className="settings-actions"><button className="primary-button" type="submit" disabled={busy || !channelChat.trim() || !channelBotId}>{busy ? "Проверяем…" : "Проверить и добавить канал"}</button></div>
       </form>
@@ -213,8 +223,9 @@ export default function TelegramChannelsPanel() {
     <section className="panel settings-panel">
       <div className="settings-panel-head"><span className="settings-icon"><Users/></span><div><h2>Telegram-группа</h2><p>Создайте группу, добавьте в неё бота и подключите её для публикаций и автоответов.</p></div></div>
       <div className="settings-telegram-note"><AlertCircle size={15}/><span>Создание группы: Telegram → «Новая публикация» → «Новая группа», затем добавьте бота участником. Ссылку-приглашение t.me/+… бот открыть не может — укажите @username публичной группы или числовой chat_id.</span></div>
-      <div className="settings-actions" style={{ justifyContent: "flex-start", marginBottom: 16 }}>
+      <div className="settings-actions" style={{ justifyContent: "flex-start", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
         <a className="secondary-button" href={TELEGRAM_WEB_URL} target="_blank" rel="noopener noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: 7, textDecoration: "none" }}>Создать группу в Telegram <ExternalLink size={13}/></a>
+        <button className="secondary-button" type="button" onClick={() => focusChatInput(groupInputRef)}>ДОБАВИТЬ ТЕЛЕГРАМ ГРУППУ</button>
       </div>
       <form onSubmit={addGroup}>
         <div className="settings-form-grid">
@@ -224,7 +235,7 @@ export default function TelegramChannelsPanel() {
               {bots.map(bot => <option key={bot.id} value={bot.id}>{botName(bot.id)}</option>)}
             </select>
           </label>
-          <label>@username, chat_id или ссылка-приглашение<input value={groupChat} onChange={e => setGroupChat(e.target.value)} placeholder="@my_group, -1001234567890 или https://t.me/+…" required/></label>
+          <label>@username, chat_id или ссылка-приглашение<input ref={groupInputRef} value={groupChat} onChange={e => setGroupChat(e.target.value)} placeholder="@my_group, -1001234567890 или https://t.me/+…" required/></label>
         </div>
         <div className="settings-actions"><button className="primary-button" type="submit" disabled={busy || !groupChat.trim() || !groupBotId}>{busy ? "Проверяем…" : "Проверить и добавить группу"}</button></div>
       </form>
