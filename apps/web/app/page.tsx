@@ -181,7 +181,7 @@ export default function Home() {
     if (active === "Настройки аккаунта") return <AccountSettings workspaceName={workspaceName} role={profile.role} />;
     if (active === "Обзор") return <Dashboard setActive={setActive} agents={agents.length} contactsCount={contactsCount} integrationsCount={integrationsCount} />;
     if (active === "AI") return <Tabs tabs={[
-      { label: "AI Assistant", node: <AIChat /> },
+      { label: "AI Assistant", node: <AIChat section={active} /> },
       { label: "AI Agent Studio", node: <AgentStudio /> },
     ]} />;
     if (active === "Инструменты") return <ToolsWorkspace />;
@@ -213,7 +213,7 @@ export default function Home() {
       <div className="page-content"><div className="page-heading"><div><div className="eyebrow">AI SELLER ECOSYSTEM <span>· PERSONAL EDITION</span></div><h1>{active}</h1><p>{descriptions[active]}</p></div><div className="heading-actions"><span className="pill warning">MVP · INTEGRATIONS</span></div></div>
       <div className="notice"><Zap size={16}/><span>{notice}</span><button onClick={() => setNotice("Интеграции и авторизация сохраняются в Supabase. Остальные модули подключаются поэтапно.")} aria-label="Сбросить уведомление"><X size={14}/></button></div>
       {content()}
-      {active !== "AI" && <div style={{marginTop:24}}><AIChat /></div>}
+      {active !== "AI" && <div style={{marginTop:24}}><AIChat section={active} /></div>}
       <footer><span>AI Seller Ecosystem · Personal Workspace</span><span>MVP in progress · Integrations active</span></footer></div>
     </main>
   </div>;

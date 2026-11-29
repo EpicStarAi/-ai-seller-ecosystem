@@ -5,6 +5,7 @@ import { LoaderCircle, Send, Sparkles, Trash2 } from "lucide-react";
 
 type Provider = "ollama" | "openai" | "anthropic" | "gemini" | "openrouter" | "deepseek" | "mistral" | "groq";
 type Message = { role: "user" | "assistant"; content: string };
+type Agent = { id: string; name: string; definition: { role?: string; instructions?: string; category?: string } };
 
 const providerLabels: Record<Provider, string> = {
   ollama: "Ollama Qwen",
@@ -17,7 +18,15 @@ const providerLabels: Record<Provider, string> = {
   groq: "Groq",
 };
 
-export default function AIChat() {
+const APP_IDENTITY = `Ты — встроенный AI-ассистент приложения «AI Seller Ecosystem» (Personal Edition). Приложение — рабочее пространство продавца/маркетолога: Telegram-каналы и боты, доноры контента, AI-автопостинг, модерация, воронки, рассылки, кампании, CRM, автоответы, трафик. Ты «универсальный солдат»: знаешь все разделы и процессы приложения, видишь реальные подключения (интеграции, Telegram-каналы/чаты, AI-агенты, контакты, потоки, доноры, воронки) из контекста ниже. Правила ответа:
+- Отвечай на русском, простым и дружелюбным языком, шаг за шагом (нумерованные шаги).
+- Если пользователь просит «что подключено / какие каналы / боты / юзерагенты / доноры» — перечисли их из контекста, без токенов и секретов.
+- Если проблема — объясни причину и дай конкретные шаги по устранению (где в приложении, какой раздел, что нажать).
+- Не выдумывай данные, которых нет в контексте; если данных нет — скажи, что нужно подключить/создать.
+- Никогда не раскрывай токены, ключи, пароли, секреты, .env.
+- Если задача требует изменения данных (публикация, удаление, отправка) — опиши, что нужно сделать, и предложи подтвердить действие.`;
+
+export default function AIChat({ section }: { section?: string }) {
   const [provider, setProvider] = useState<Provider>("ollama");
   const [organizationId, setOrganizationId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -25,6 +34,10 @@ export default function AIChat() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [model, setModel] = useState("");
+  const [contextText, setContextText] = useState("");
+  const [contextLoaded, setContextLoaded] = useState(false);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [agentId, setAgentId] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -42,6 +55,31 @@ export default function AIChat() {
   }, []);
 
   useEffect(() => {
+    if (!organizationId) return;
+    let active = true;
+    fetch(`/api/ai/context?organizationId=${encodeURIComponent(organizationId)}`, { cache: "no-store" })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? "Не удалось загрузить контекст приложения.");
+        if (active) { setContextText(typeof data.text === "string" ? data.text : ""); setContextLoaded(true); }
+      })
+      .catch(() => { if (active) setContextLoaded(false); });
+    return () => { active = false; };
+  }, [organizationId]);
+
+  useEffect(() => {
+  useEffect(() => {
+    if (!organizationId) return;
+    let active = true;
+    fetch("/api/agents", { cache: "no-store" })
+      .then(async (response) => {
+        const data = await response.json();
+        if (active && response.ok) setAgents(Array.isArray(data.agents) ? data.agents : []);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [organizationId]);
+
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
@@ -55,10 +93,15 @@ export default function AIChat() {
     setBusy(true);
     setError("");
     try {
+      const agent = agents.find((item) => item.id === agentId);
+      const agentPart = agent
+        ? `Тебя выполняет агент «${agent.name}»${agent.definition.role ? ` (роль: ${agent.definition.role})` : ""}. ${agent.definition.instructions || ""}`
+        : "";
+      const systemPrompt = [APP_IDENTITY, agentPart, section ? `Текущий раздел приложения: ${section}.` : "", contextText ? `Контекст рабочего пространства:\n${contextText}` : ""].filter(Boolean).join("\n\n");
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, organizationId, messages: next.slice(-20) }),
+        body: JSON.stringify({ provider, organizationId, messages: next.slice(-20), systemPrompt }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Не удалось получить ответ.");
@@ -73,7 +116,7 @@ export default function AIChat() {
 
   return <section className="panel chat-panel">
     <div className="panel-head">
-      <div><h2>AI Assistant</h2><p>Единый чат через серверный AI Gateway. API-ключи остаются на сервере.</p></div>
+      <div><h2>AI Assistant</h2><p>Единый чат через серверный AI Gateway. API-ключи остаются на сервере.{contextLoaded ? " Контекст приложения загружен." : ""}</p></div>
       <select value={provider} disabled={busy} onChange={(event) => { setProvider(event.target.value as Provider); setModel(""); }}>
         <option value="ollama">Локальная модель · Ollama (Qwen 3.5 9B)</option>
         <option value="openai">OpenAI · GPT</option>
@@ -82,25 +125,26 @@ export default function AIChat() {
         <option value="openrouter">OpenRouter</option>
         <option value="deepseek">DeepSeek</option>
         <option value="mistral">Mistral</option>
-        <option value="groq">Groq Cloud</option>
+        <option value="groq">Groq</option>
       </select>
     </div>
-    {provider !== "ollama" && <div className="integration-alert warning chat-billing-warning">
-      Облачный API может тарифицировать запросы. Баланс заранее не проверяется; при нулевом балансе провайдер может отклонить запрос. Для бесплатного тестирования используй Ollama.
-    </div>}
-    <div className="chat-toolbar">
-      <span className="chat-provider-status"><span/> {providerLabels[provider]} {model ? `· ${model}` : "· готов к запросу"}</span>
-      <button className="text-button" disabled={!messages.length || busy} onClick={() => { setMessages([]); setError(""); setModel(""); }}><Trash2 size={14}/> Очистить</button>
+    <div ref={listRef} className="chat-log" style={{ maxHeight: 320, overflowY: "auto" }}>
+      {messages.length === 0 && <p className="muted">Спросите, что подключено, какие каналы/боты/доноры, или попросите помочь с проблемой.</p>}
+      {messages.map((m, i) => <div key={i} className={`chat-msg ${m.role}`}><b>{m.role === "user" ? "Вы" : "Ассистент"}</b><p>{m.content}</p></div>)}
+      {busy && <div className="chat-msg assistant"><b>Ассистент</b><p>Думаю…</p></div>}
     </div>
-    <div className="chat-messages" ref={listRef}>
-      {messages.length === 0 ? <div className="empty-state"><Sparkles size={26}/><b>Начни диалог с AI</b><span>Выбери модель и отправь сообщение. Для облачных моделей нужен API credential. Локальная Ollama работает без внешнего API-ключа.</span></div> :
-        messages.map((message, index) => <div className={message.role === "user" ? "bubble user" : "bubble"} key={index}><small>{message.role === "user" ? "Вы" : providerLabels[provider]}</small><p>{message.content}</p></div>)}
-      {busy && <div className="bubble"><small>{providerLabels[provider]}</small><p className="typing"><LoaderCircle className="spin" size={14}/> Генерирую ответ…</p></div>}
-    </div>
-    {error && <div className="integration-alert error chat-error">{error}</div>}
-    <form className="chat-compose" onSubmit={sendMessage}>
-      <input value={input} onChange={(event) => setInput(event.target.value)} disabled={busy || !organizationId} placeholder={organizationId ? "Напиши сообщение..." : "Загрузка рабочего пространства…"} maxLength={12000}/>
-      <button className="primary icon-button" type="submit" disabled={busy || !input.trim() || !organizationId} aria-label="Отправить">{busy ? <LoaderCircle className="spin" size={17}/> : <Send size={17}/>}</button>
+    {error && <p role="alert" style={{ color: "#e58b8b" }}>{error}</p>}
+    {model && <small className="muted">Модель: {model}</small>}
+    {agents.filter((item) => item.definition.category === section).length > 0 && <label style={{ display: "block", marginTop: 8 }}>Агент раздела
+      <select value={agentId} disabled={busy} onChange={(event) => setAgentId(event.target.value)}>
+        <option value="">Универсальный ассистент</option>
+        {agents.filter((item) => item.definition.category === section).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+    </label>}
+    <form onSubmit={sendMessage} className="chat-form" style={{ display: "flex", gap: 8, marginTop: 8 }}>
+      <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Вопрос или задача…" disabled={busy} style={{ flex: 1 }} />
+      <button type="submit" disabled={busy || !input.trim()}><Send size={16}/></button>
+      <button type="button" onClick={() => setMessages([])} title="Очистить"><Trash2 size={16}/></button>
     </form>
   </section>;
 }

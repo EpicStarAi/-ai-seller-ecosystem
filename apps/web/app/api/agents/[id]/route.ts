@@ -22,7 +22,7 @@ export async function PATCH(request:Request,{params}:Ctx){
  if(error||!agent)return NextResponse.json({error:"Агент не найден или нет доступа."},{status:404});
  const {data:versions}=await db.from("agent_versions").select("version").eq("agent_id",id).eq("organization_id",organizationId).order("version",{ascending:false}).limit(1);
  const version=(versions?.[0]?.version||0)+1;
- const {error:ve}=await db.from("agent_versions").insert({organization_id:organizationId,agent_id:id,version,definition:{role:d.role,provider:d.provider,model:d.model,instructions:d.instructions},policy:{}});
+ const {error:ve}=await db.from("agent_versions").insert({organization_id:organizationId,agent_id:id,version,definition:{role:d.role,provider:d.provider,model:d.model,instructions:d.instructions,category:typeof d.category==="string"?d.category.slice(0,60):""},policy:{}});
  if(ve)return NextResponse.json({error:"Не удалось сохранить новую версию."},{status:500});
  return NextResponse.json({agent:{...agent,definition:d,version}});
 }
