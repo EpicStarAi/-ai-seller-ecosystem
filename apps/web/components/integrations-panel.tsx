@@ -1,26 +1,61 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Check, CircleAlert, LoaderCircle, PlugZap, RefreshCw, ShieldCheck, Trash2, X, Plus } from "lucide-react";
+import { Check, CircleAlert, CreditCard, LoaderCircle, Mail, MessageCircle, PlugZap, RefreshCw, ShieldCheck, Sparkles, Trash2, X, type LucideIcon } from "lucide-react";
 
-type Provider = "telegram" | "openai" | "anthropic" | "gemini";
+type Provider = "openai" | "anthropic" | "gemini" | "openrouter" | "deepseek" | "mistral" | "groq" | "stripe" | "sendgrid";
 type Integration = {
   id: string;
-  kind: Provider;
+  kind: Provider | "telegram";
   label: string | null;
   status: string;
   external_account_id: string | null;
   metadata: Record<string, unknown> | null;
   last_tested_at: string | null;
 };
-const providers: { id: Provider; name: string; description: string; placeholder: string; help: string }[] = [
-  { id: "telegram", name: "Telegram Bot API", description: "Несколько ботов для разных каналов и потоков автопостинга.", placeholder: "123456789:AA...", help: "Токен отдельного бота из @BotFather. Он проверяется и сохраняется зашифрованным." },
-  { id: "openai", name: "OpenAI API · GPT", description: "Доступ к моделям OpenAI через API.", placeholder: "sk-...", help: "API key из platform.openai.com." },
-  { id: "anthropic", name: "Anthropic Claude", description: "Claude через Anthropic API.", placeholder: "sk-ant-...", help: "API key из Anthropic Console." },
-  { id: "gemini", name: "Google Gemini", description: "Доступ к моделям Gemini API.", placeholder: "AIza...", help: "API key из Google AI Studio." },
+type ProviderMeta = { id: Provider; name: string; description: string; placeholder: string; help: string };
+type ProviderGroup = { id: string; title: string; hint: string; icon: LucideIcon; items: ProviderMeta[] };
+
+const groups: ProviderGroup[] = [
+  {
+    id: "ai",
+    title: "AI-модели",
+    hint: "Ключи к моделям для генерации текста, воронок и ответов ассистента.",
+    icon: Sparkles,
+    items: [
+      { id: "openai", name: "OpenAI API · GPT", description: "Доступ к моделям OpenAI через API.", placeholder: "sk-...", help: "API key из platform.openai.com." },
+      { id: "anthropic", name: "Anthropic Claude", description: "Claude через Anthropic API.", placeholder: "sk-ant-...", help: "API key из Anthropic Console." },
+      { id: "gemini", name: "Google Gemini", description: "Доступ к моделям Gemini API.", placeholder: "AIza...", help: "API key из Google AI Studio." },
+      { id: "openrouter", name: "OpenRouter", description: "Один ключ к десяткам моделей разных вендоров.", placeholder: "sk-or-v1-...", help: "Ключ из openrouter.ai/keys." },
+      { id: "deepseek", name: "DeepSeek", description: "Недорогие модели DeepSeek для массовых задач.", placeholder: "sk-...", help: "Ключ из platform.deepseek.com." },
+      { id: "mistral", name: "Mistral AI", description: "Модели Mistral через La Plateforme.", placeholder: "...", help: "Ключ из console.mistral.ai." },
+      { id: "groq", name: "Groq Cloud", description: "Быстрый инференс открытых моделей.", placeholder: "gsk_...", help: "Ключ из console.groq.com/keys." },
+    ],
+  },
+  {
+    id: "payments",
+    title: "Платежи",
+    hint: "Приём оплат и учёт выручки в воронках продаж.",
+    icon: CreditCard,
+    items: [
+      { id: "stripe", name: "Stripe", description: "Платежи, подписки и баланс аккаунта.", placeholder: "sk_live_... или rk_live_...", help: "Secret key или restricted key из dashboard.stripe.com/apikeys. Ключ проверяется запросом баланса." },
+    ],
+  },
+  {
+    id: "email",
+    title: "Почта и рассылки",
+    hint: "Транзакционные письма и рассылки по базе контактов.",
+    icon: Mail,
+    items: [
+      { id: "sendgrid", name: "SendGrid", description: "Транзакционная и массовая почта.", placeholder: "SG....", help: "API key из app.sendgrid.com/settings/api_keys." },
+    ],
+  },
 ];
 
-export default function IntegrationsPanel() {
+const providers: ProviderMeta[] = groups.flatMap(group => group.items);
+const providerById = (id: string) => providers.find(provider => provider.id === id);
+
+export default function IntegrationsPanel({ onOpenTelegramWorkspace }: { onOpenTelegramWorkspace?: () => void }) {
   const [organizationId, setOrganizationId] = useState("");
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,7 +103,7 @@ export default function IntegrationsPanel() {
       if (!response.ok) throw new Error(result.error ?? "Не удалось подключить провайдера.");
       setSecret(""); setLabel(""); setSelected(null);
       await refresh(organizationId);
-      setNotice(selected === "telegram" ? "Telegram-бот проверен и добавлен. Другие боты не затронуты." : "Подключение проверено и сохранено.");
+      setNotice("Подключение проверено и сохранено.");
     } catch (e) { setError(e instanceof Error ? e.message : "Ошибка подключения."); }
     finally { setBusy(null); }
   }
@@ -80,13 +115,13 @@ export default function IntegrationsPanel() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Проверка не прошла.");
       await refresh(organizationId);
-      setNotice(`${item.label || providers.find(p => p.id === item.kind)?.name}: соединение работает.`);
+      setNotice(`${item.label || providerById(item.kind)?.name}: соединение работает.`);
     } catch (e) { setError(e instanceof Error ? e.message : "Ошибка проверки."); await refresh(organizationId).catch(() => undefined); }
     finally { setBusy(null); }
   }
 
   async function disconnect(item: Integration) {
-    if (!window.confirm(`Отключить «${item.label || item.kind}»? Связанные с Telegram-ботом каналы защищены от случайного удаления.`)) return;
+    if (!window.confirm(`Отключить «${item.label || item.kind}»?`)) return;
     setBusy(item.id); setError(""); setNotice("");
     try {
       const response = await fetch(`/api/integrations/${item.kind}?organizationId=${encodeURIComponent(organizationId)}&integrationId=${encodeURIComponent(item.id)}`, { method: "DELETE" });
@@ -98,16 +133,12 @@ export default function IntegrationsPanel() {
 
   if (loading) return <section className="panel integration-loading"><LoaderCircle className="spin" size={22}/> Загрузка интеграций…</section>;
 
-  const telegram = integrations.filter(item => item.kind === "telegram");
-  const providerItem = (kind: Provider) => integrations.find(item => item.kind === kind);
-  const identity = (item: Integration) => {
-    const username = typeof item.metadata?.username === "string" ? item.metadata.username : "";
-    return username ? `@${username.replace(/^@/, "")}` : item.external_account_id ? `ID ${item.external_account_id}` : item.label || "Telegram bot";
-  };
+  const aiIntegrations = integrations.filter(item => item.kind !== "telegram");
+  const telegramBots = integrations.filter(item => item.kind === "telegram").length;
+  const connectedCount = aiIntegrations.filter(item => item.status === "connected").length;
   const renderItem = (item: Integration) => <article className="integration-card" key={item.id}>
     <div className="integration-mark"><PlugZap size={20}/></div>
-    <b>{item.label || providers.find(p => p.id === item.kind)?.name}</b>
-    {item.kind === "telegram" && <small>{identity(item)}</small>}
+    <b>{item.label || providerById(item.kind)?.name || item.kind}</b>
     <span className={item.status === "connected" ? "pill success" : item.status === "error" ? "pill warning" : "pill muted"}>{item.status === "connected" ? "Подключено" : item.status === "error" ? "Ошибка" : item.status}</span>
     {item.last_tested_at && <small>Проверено: {new Date(item.last_tested_at).toLocaleString("ru-RU")}</small>}
     <div className="integration-actions">
@@ -116,36 +147,57 @@ export default function IntegrationsPanel() {
     </div>
   </article>;
 
+  const renderGroup = (group: ProviderGroup) => {
+    const Icon = group.icon;
+    const connected = aiIntegrations.filter(item => group.items.some(provider => provider.id === item.kind)).length;
+    return <div className="integration-group" key={group.id}>
+      <div className="panel-head" style={{ marginTop: 24 }}>
+        <div>
+          <h3><Icon size={16}/> {group.title}</h3>
+          <p>{group.hint}</p>
+        </div>
+        <span className="pill muted">{connected} из {group.items.length}</span>
+      </div>
+      <div className="integration-grid">
+        {group.items.map(provider => {
+          const item = aiIntegrations.find(entry => entry.kind === provider.id);
+          return item ? renderItem(item) : <article className="integration-card" key={provider.id}>
+            <div className="integration-mark"><PlugZap size={20}/></div><b>{provider.name}</b><p>{provider.description}</p>
+            <button className="secondary" disabled={!!busy} onClick={() => { setSelected(provider.id); setSecret(""); setLabel(""); setError(""); }}>Подключить</button>
+          </article>;
+        })}
+      </div>
+    </div>;
+  };
+
   return <section className="panel">
     <div className="panel-head">
-      <div><h2>Подключения сервисов</h2><p>Telegram поддерживает несколько ботов в одном рабочем пространстве. Каждый канал будет закреплён за выбранным ботом.</p></div>
-      <span className="pill muted">{integrations.length} подключений</span>
+      <div><h2>Подключения сервисов</h2><p>AI-провайдеры рабочего пространства. Telegram-боты, каналы и группы настраиваются в разделе Telegram Workspace.</p></div>
+      <span className="pill muted">{connectedCount} из {providers.length} подключений</span>
     </div>
     {error && <div className="integration-alert error"><CircleAlert size={16}/><span>{error}</span><button onClick={() => setError("")} aria-label="Закрыть"><X size={14}/></button></div>}
     {notice && <div className="integration-alert success"><Check size={16}/><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Закрыть"><X size={14}/></button></div>}
     {selected && <form className="integration-connect-form" onSubmit={connect}>
-      <div className="panel-head"><div><h3>Подключить {providers.find(p => p.id === selected)?.name}</h3><p>{providers.find(p => p.id === selected)?.help}</p></div>
+      <div className="panel-head"><div><h3>Подключить {providerById(selected)?.name}</h3><p>{providerById(selected)?.help}</p></div>
         <button type="button" className="text-button" onClick={() => { setSelected(null); setSecret(""); }}><X size={16}/> Закрыть</button>
       </div>
-      <label>API key / bot token<input type="password" value={secret} onChange={e => setSecret(e.target.value)} autoComplete="new-password" spellCheck={false} required placeholder={providers.find(p => p.id === selected)?.placeholder}/></label>
-      <label>Название подключения<input value={label} onChange={e => setLabel(e.target.value)} maxLength={120} placeholder={selected === "telegram" ? "Например, Ai Seller Bot" : "Основной аккаунт"}/></label>
+      <label>API key<input type="password" value={secret} onChange={e => setSecret(e.target.value)} autoComplete="new-password" spellCheck={false} required placeholder={providerById(selected)?.placeholder}/></label>
+      <label>Название подключения<input value={label} onChange={e => setLabel(e.target.value)} maxLength={120} placeholder="Основной аккаунт"/></label>
       <div className="integration-security"><ShieldCheck size={16}/> Credential передаётся только серверному API и хранится зашифрованным. Не отправляйте токен в чат.</div>
       <button className="primary" type="submit" disabled={!secret.trim() || !!busy}>{busy === "connect" ? <><LoaderCircle className="spin" size={15}/> Проверяем…</> : "Проверить и подключить"}</button>
     </form>}
-    <div className="panel-head" style={{ marginTop: 18 }}><div><h3>Telegram-боты</h3><p>{telegram.length} подключено. Существующие боты остаются независимыми.</p></div>
-      <button className="secondary" disabled={!!busy} onClick={() => { setSelected("telegram"); setSecret(""); setLabel(""); setError(""); }}><Plus size={14}/> Добавить бота</button>
-    </div>
-    {telegram.length ? <div className="integration-grid">{telegram.map(renderItem)}</div> : <div className="activity-empty">Telegram-боты ещё не подключены.</div>}
-    <div className="panel-head" style={{ marginTop: 24 }}><div><h3>AI-провайдеры</h3></div></div>
+    <div className="panel-head" style={{ marginTop: 24 }}><div><h3>Основной стек сервисов</h3><p>Сервисы, к которым можно подключиться из рабочего пространства: ключ проверяется запросом к API сервиса и хранится зашифрованным.</p></div></div>
+    {groups.map(renderGroup)}
+    <div className="panel-head" style={{ marginTop: 24 }}><div><h3>Telegram-боты</h3><p>{telegramBots > 0 ? `${telegramBots} ботов уже подключено. ` : ""}Токен бота, каналы и группы настраиваются в Telegram Workspace.</p></div></div>
     <div className="integration-grid">
-      {(["openai", "anthropic", "gemini"] as Provider[]).map(kind => {
-        const item = providerItem(kind);
-        const provider = providers.find(p => p.id === kind)!;
-        return item ? renderItem(item) : <article className="integration-card" key={kind}>
-          <div className="integration-mark"><PlugZap size={20}/></div><b>{provider.name}</b><p>{provider.description}</p>
-          <button className="secondary" disabled={!!busy} onClick={() => { setSelected(kind); setSecret(""); setLabel(""); setError(""); }}>Подключить</button>
-        </article>;
-      })}
+      <article className="integration-card">
+        <div className="integration-mark"><MessageCircle size={20}/></div>
+        <b>Telegram-боты</b>
+        <p>Перенесено в Telegram Workspace: подключение токена из BotFather, каналы, группы и очередь публикаций в одном месте.</p>
+        {onOpenTelegramWorkspace
+          ? <button className="secondary" onClick={onOpenTelegramWorkspace}>Открыть Telegram Workspace</button>
+          : <span className="pill muted">Раздел: Telegram Workspace</span>}
+      </article>
     </div>
   </section>;
 }
