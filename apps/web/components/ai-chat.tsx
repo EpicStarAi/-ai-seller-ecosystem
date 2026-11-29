@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle, Send, Sparkles, Trash2 } from "lucide-react";
 
-type Provider = "ollama" | "openai" | "anthropic" | "gemini";
+type Provider = "ollama" | "openai" | "anthropic" | "gemini" | "openrouter" | "deepseek" | "mistral" | "groq";
 type Message = { role: "user" | "assistant"; content: string };
 
 const providerLabels: Record<Provider, string> = {
@@ -11,6 +11,10 @@ const providerLabels: Record<Provider, string> = {
   openai: "OpenAI · GPT",
   anthropic: "Claude",
   gemini: "Gemini",
+  openrouter: "OpenRouter",
+  deepseek: "DeepSeek",
+  mistral: "Mistral",
+  groq: "Groq",
 };
 
 export default function AIChat() {
@@ -75,6 +79,10 @@ export default function AIChat() {
         <option value="openai">OpenAI · GPT</option>
         <option value="anthropic">Claude</option>
         <option value="gemini">Gemini</option>
+        <option value="openrouter">OpenRouter</option>
+        <option value="deepseek">DeepSeek</option>
+        <option value="mistral">Mistral</option>
+        <option value="groq">Groq Cloud</option>
       </select>
     </div>
     {provider !== "ollama" && <div className="integration-alert warning chat-billing-warning">

@@ -6,9 +6,13 @@ type Agent = { id: string; name: string; status: string; version?: number; defin
 type Run = { id: string; status: string; created_at: string; version: number; usage?: { provider?: string }; result?: { answer?: string; error?: string } };
 const providers = [
   { value: "ollama", label: "Ollama · Qwen 3.5 9B", model: "qwen3.5:9b" },
-  { value: "openai", label: "OpenAI", model: "gpt-6-astra" },
-  { value: "anthropic", label: "Claude", model: "claude-sonnet-5-5" },
-  { value: "gemini", label: "Google Gemini", model: "gemini-3.8-flash" }
+  { value: "openai", label: "OpenAI", model: "gpt-6.2-astra" },
+  { value: "anthropic", label: "Claude", model: "claude-sonnet-5" },
+  { value: "gemini", label: "Google Gemini", model: "gemini-3.8-flash" },
+  { value: "openrouter", label: "OpenRouter", model: "openrouter/auto" },
+  { value: "deepseek", label: "DeepSeek", model: "deepseek-chat" },
+  { value: "mistral", label: "Mistral", model: "mistral-large-latest" },
+  { value: "groq", label: "Groq", model: "llama-3.3-70b-versatile" }
 ];
 
 export default function AgentStudio() {
