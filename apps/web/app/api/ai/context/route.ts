@@ -57,7 +57,7 @@ export async function GET(request: Request) {
   lines.push("Telegram-каналы/чаты (" + telegramChannels.length + "): " + (telegramChannels.map(c => c.title + (c.username ? " @" + c.username : "") + " [" + (c.chatType || "?") + ", bot " + (c.botStatus || "?") + (c.canPost ? ", can post" : "") + "]").join("; ") || "нет") + ".");
   lines.push("AI-агенты (" + agents.length + "): " + (agents.map(a => a.name + " (" + (a.role || "без роли") + ", " + (a.provider || "?") + ", " + (a.category || "общий") + ")").join("; ") || "нет") + ".");
   lines.push("CRM контакты: " + contactsCount + ". Автопостинг-потоки: " + autopostingFlows + ". Доноры: " + donors + ". Воронки: " + funnels + ".");
-  lines.push("Разделы приложения: Обзор, Telegram Workspace (боты/каналы/группы, очередь публикаций), Donor Manager (доноры, intake, Firecrawl), AI Автопостинг, Модерация, Промпты, Воронки (сценарии + автоворонки AI), Рассылки (17 видов), Кампании, CRM, Автоответы, Трафик, AI (Assistant + Agent Studio), Инструменты, Интеграции, Настройки аккаунта.");
+  lines.push("Разделы приложения: Обзор, Telegram Workspace (боты/каналы/группы, очередь публикаций), Donor Manager (доноры, intake, Firecrawl), AI Автопостинг, Модерация, Промпты, Воронки (сценарии + автоворонки AI), Рассылки (17 видов), Кампании, CRM, Автоответы, Трафик, TIKTOK/INSTAGRAM/YOUTUBE/FACEBOOK/PINTEREST/GMAIL Workspace (платформенные рабочие пространства), AI (Assistant + Agent Studio), Инструменты, Интеграции, Настройки аккаунта.");
 
   const text = lines.join("\n");
 

@@ -18,6 +18,8 @@ const providers = [
 const sections = [
   "Обзор", "Telegram Workspace", "Donor Manager", "AI Автопостинг", "Модерация",
   "Промпты", "Воронки", "Рассылки", "Кампании", "CRM", "Автоответы", "Трафик",
+  "TIKTOK Workspace", "INSTAGRAM Workspace", "YOUTUBE Workspace",
+  "FACEBOOK Workspace", "PINTEREST Workspace", "GMAIL Workspace",
   "AI", "Инструменты", "Интеграции"
 ];
 

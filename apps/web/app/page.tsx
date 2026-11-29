@@ -33,7 +33,9 @@ import {
 type Section =
   | "Настройки аккаунта" | "Обзор" | "Инструменты" | "AI" | "Telegram Workspace"
   | "AI Автопостинг" | "Модерация" | "Промпты" | "Donor Manager" | "Воронки"
-  | "Рассылки" | "Кампании" | "CRM" | "Интеграции" | "Автоответы" | "Трафик";
+  | "Рассылки" | "Кампании" | "CRM" | "Интеграции" | "Автоответы" | "Трафик"
+  | "TIKTOK Workspace" | "INSTAGRAM Workspace" | "YOUTUBE Workspace"
+  | "FACEBOOK Workspace" | "PINTEREST Workspace" | "GMAIL Workspace";
 
 // Порядок повторяет производственную цепочку: подключение Telegram → боты и каналы →
 // доноры → контент → модерация → воронки/рассылки → продажи. "Выбор без выбора".
@@ -58,6 +60,14 @@ const nav: { group: string; items: { label: Section; icon: typeof LayoutDashboar
     { label: "Трафик", icon: Zap },
     { label: "CRM", icon: ContactRound }
   ]},
+  { group: "4 · ПЛАТФОРМЫ", items: [
+    { label: "TIKTOK Workspace", icon: MessageCircle },
+    { label: "INSTAGRAM Workspace", icon: MessageCircle },
+    { label: "YOUTUBE Workspace", icon: MessageCircle },
+    { label: "FACEBOOK Workspace", icon: MessageCircle },
+    { label: "PINTEREST Workspace", icon: MessageCircle },
+    { label: "GMAIL Workspace", icon: MessageCircle }
+  ]},
   { group: "ИНСТРУМЕНТЫ AI", items: [
     { label: "AI", icon: BrainCircuit }
   ]},
@@ -78,6 +88,12 @@ const descriptions: Record<Section, string> = {
   "Промпты": "Библиотека сохранённых инструкций для AI-переписывания постов.",
   "Автоответы": "Автоответы Telegram-бота, нейроассистент и режим оператора. По умолчанию выключено.",
   "Трафик": "Рефералы, розыгрыши с проверкой подписки и метки источников трафика через бота.",
+  "TIKTOK Workspace": "Рабочее пространство TikTok: аккаунты, публикации и агенты платформы.",
+  "INSTAGRAM Workspace": "Рабочее пространство Instagram: аккаунты, публикации и агенты платформы.",
+  "YOUTUBE Workspace": "Рабочее пространство YouTube: каналы, видео и агенты платформы.",
+  "FACEBOOK Workspace": "Рабочее пространство Facebook: страницы, публикации и агенты платформы.",
+  "PINTEREST Workspace": "Рабочее пространство Pinterest: доски, пины и агенты платформы.",
+  "GMAIL Workspace": "Рабочее пространство Gmail: почта, рассылки и агенты платформы.",
   "Donor Manager": "Шаг 2: доноры — Telegram-каналы и веб-источники Firecrawl по каждому каналу.",
   "Воронки": "Воронки и автоворонки вместе: сценарии привлечения и AI-шаги (Отклик AI).",
   "Рассылки": "17 видов рассылок через Telegram user-аккаунты.",
