@@ -65,6 +65,9 @@ export default function IntegrationsPanel({ onOpenTelegramWorkspace }: { onOpenT
   const [label, setLabel] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [tgToken, setTgToken] = useState("");
+  const [tgLabel, setTgLabel] = useState("");
+  const [tgBusy, setTgBusy] = useState(false);
 
   const refresh = useCallback(async (orgId: string) => {
     const response = await fetch(`/api/integrations?organizationId=${encodeURIComponent(orgId)}`, { cache: "no-store" });
@@ -106,6 +109,25 @@ export default function IntegrationsPanel({ onOpenTelegramWorkspace }: { onOpenT
       setNotice("Подключение проверено и сохранено.");
     } catch (e) { setError(e instanceof Error ? e.message : "Ошибка подключения."); }
     finally { setBusy(null); }
+  }
+
+  async function connectTelegram(event: FormEvent) {
+    event.preventDefault();
+    const token = tgToken.trim();
+    if (!token || !organizationId) return;
+    setTgBusy(true); setError(""); setNotice("");
+    try {
+      const response = await fetch("/api/integrations", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "telegram", secret: token, label: tgLabel.trim(), organizationId }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Не удалось подключить Telegram-бота.");
+      setTgToken(""); setTgLabel("");
+      await refresh(organizationId);
+      setNotice("Telegram-бот подключён и проверен.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Ошибка подключения Telegram."); }
+    finally { setTgBusy(false); }
   }
 
   async function test(item: Integration) {
@@ -188,12 +210,31 @@ export default function IntegrationsPanel({ onOpenTelegramWorkspace }: { onOpenT
     </form>}
     <div className="panel-head" style={{ marginTop: 24 }}><div><h3>Основной стек сервисов</h3><p>Сервисы, к которым можно подключиться из рабочего пространства: ключ проверяется запросом к API сервиса и хранится зашифрованным.</p></div></div>
     {groups.map(renderGroup)}
-    <div className="panel-head" style={{ marginTop: 24 }}><div><h3>Telegram-боты</h3><p>{telegramBots > 0 ? `${telegramBots} ботов уже подключено. ` : ""}Токен бота, каналы и группы настраиваются в Telegram Workspace.</p></div></div>
+    <div className="panel-head" style={{ marginTop: 24 }}><div><h3>Telegram-боты</h3><p>{telegramBots > 0 ? `${telegramBots} ботов уже подключено. ` : ""}Подключение токена из BotFather здесь; каналы, группы и очередь — в Telegram Workspace.</p></div></div>
+    <form className="integration-connect-form" onSubmit={connectTelegram} style={{ marginBottom: 16 }}>
+      <div className="panel-head"><div><h3>Подключить Telegram-бота</h3><p>Создайте бота у @BotFather и вставьте токен (123456789:AA…).</p></div></div>
+      <label>Токен бота<input type="password" value={tgToken} onChange={e => setTgToken(e.target.value)} autoComplete="new-password" spellCheck={false} required placeholder="123456789:AA…"/></label>
+      <label>Название (необязательно)<input value={tgLabel} onChange={e => setTgLabel(e.target.value)} maxLength={120} placeholder="@my_bot или «Бот продаж»"/></label>
+      <div className="integration-security"><ShieldCheck size={16}/> Токен передаётся только серверному API и хранится зашифрованным.</div>
+      <button className="primary" type="submit" disabled={!tgToken.trim() || tgBusy}>{tgBusy ? <><LoaderCircle className="spin" size={15}/> Проверяем…</> : "Проверить и подключить"}</button>
+    </form>
+    {integrations.filter(i => i.kind === "telegram").length > 0 && <div className="integration-grid" style={{ marginBottom: 16 }}>
+      {integrations.filter(i => i.kind === "telegram").map(item => <article className="integration-card" key={item.id}>
+        <div className="integration-mark"><MessageCircle size={20}/></div>
+        <b>{item.label || "Telegram-бот"}</b>
+        <span className={item.status === "connected" ? "pill success" : item.status === "error" ? "pill warning" : "pill muted"}>{item.status === "connected" ? "Подключено" : item.status === "error" ? "Ошибка" : item.status}</span>
+        {item.last_tested_at && <small>Проверено: {new Date(item.last_tested_at).toLocaleString("ru-RU")}</small>}
+        <div className="integration-actions">
+          <button className="secondary" disabled={!!busy} onClick={() => test(item)}>{busy === item.id ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Проверить</button>
+          <button className="text-button danger" disabled={!!busy} onClick={() => disconnect(item)}><Trash2 size={14}/> Отключить</button>
+        </div>
+      </article>)}
+    </div>}
     <div className="integration-grid">
       <article className="integration-card">
         <div className="integration-mark"><MessageCircle size={20}/></div>
-        <b>Telegram-боты</b>
-        <p>Перенесено в Telegram Workspace: подключение токена из BotFather, каналы, группы и очередь публикаций в одном месте.</p>
+        <b>Каналы, группы и очередь</b>
+        <p>Управление каналами, публикациями и очередью — в Telegram Workspace.</p>
         {onOpenTelegramWorkspace
           ? <button className="secondary" onClick={onOpenTelegramWorkspace}>Открыть Telegram Workspace</button>
           : <span className="pill muted">Раздел: Telegram Workspace</span>}
