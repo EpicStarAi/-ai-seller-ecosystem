@@ -37,6 +37,12 @@ type Section =
   | "TIKTOK Workspace" | "INSTAGRAM Workspace" | "YOUTUBE Workspace"
   | "FACEBOOK Workspace" | "PINTEREST Workspace" | "GMAIL Workspace";
 
+// Платформенные рабочие пространства: разделы есть, панели аккаунтов ещё нет.
+const platformSections: Section[] = [
+  "TIKTOK Workspace", "INSTAGRAM Workspace", "YOUTUBE Workspace",
+  "FACEBOOK Workspace", "PINTEREST Workspace", "GMAIL Workspace"
+];
+
 // Порядок повторяет производственную цепочку: подключение Telegram → боты и каналы →
 // доноры → контент → модерация → воронки/рассылки → продажи. "Выбор без выбора".
 const nav: { group: string; items: { label: Section; icon: typeof LayoutDashboard }[] }[] = [
@@ -219,6 +225,9 @@ export default function Home() {
     if (active === "Автоответы") return <BotRepliesPanel />;
     if (active === "Трафик") return <TrafficPanel />;
     if (active === "Donor Manager") return <><DonorManagerPanel /><TelegramIntakePanel /><FirecrawlSourcesPanel /></>;
+    // Platform workspaces exist as sections and as agent categories; their account
+    // panels are not built yet, so say that instead of calling the section missing.
+    if (platformSections.includes(active)) return <section className="panel"><h2>{active}</h2><p>Рабочее пространство платформы создано. Привяжите агента в разделе AI → AI Agent Studio, указав «{active}» в поле «Раздел (чат)». Панель аккаунтов платформы появится после подключения её API.</p></section>;
     return <section className="panel"><h2>Раздел недоступен</h2><p>Этот модуль скрыт до реализации backend-функциональности.</p></section>;
   }
 
