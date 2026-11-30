@@ -68,7 +68,6 @@ export default function AIChat({ section }: { section?: string }) {
   }, [organizationId]);
 
   useEffect(() => {
-  useEffect(() => {
     if (!organizationId) return;
     let active = true;
     fetch("/api/agents", { cache: "no-store" })
@@ -80,6 +79,7 @@ export default function AIChat({ section }: { section?: string }) {
     return () => { active = false; };
   }, [organizationId]);
 
+  useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
