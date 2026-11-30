@@ -43,22 +43,18 @@ const platformSections: Section[] = [
   "FACEBOOK Workspace", "PINTEREST Workspace", "GMAIL Workspace"
 ];
 
-// Порядок повторяет производственную цепочку: подключение Telegram → боты и каналы →
-// доноры → контент → модерация → воронки/рассылки → продажи. "Выбор без выбора".
+// Порядок повторяет производственную цепочку: контент → модерация → воронки/рассылки →
+// продажи. Telegram Workspace и Donor Manager живут в группе платформ. "Выбор без выбора".
 const nav: { group: string; items: { label: Section; icon: typeof LayoutDashboard }[] }[] = [
   { group: "СТАРТ", items: [
     { label: "Обзор", icon: LayoutDashboard }
   ]},
-  { group: "1 · ПОДКЛЮЧЕНИЕ TELEGRAM", items: [
-    { label: "Telegram Workspace", icon: MessageCircle },
-    { label: "Donor Manager", icon: RadioTower }
-  ]},
-  { group: "2 · ПРОИЗВОДСТВО КОНТЕНТА", items: [
+  { group: "1 · ПРОИЗВОДСТВО КОНТЕНТА", items: [
     { label: "AI Автопостинг", icon: Send },
     { label: "Модерация", icon: ClipboardCheck },
     { label: "Промпты", icon: FileText }
   ]},
-  { group: "3 · ЗАПУСК И ПРОДАЖИ", items: [
+  { group: "2 · ЗАПУСК И ПРОДАЖИ", items: [
     { label: "Воронки", icon: GitBranch },
     { label: "Рассылки", icon: Send },
     { label: "Кампании", icon: Send },
@@ -66,7 +62,9 @@ const nav: { group: string; items: { label: Section; icon: typeof LayoutDashboar
     { label: "Трафик", icon: Zap },
     { label: "CRM", icon: ContactRound }
   ]},
-  { group: "4 · ПЛАТФОРМЫ", items: [
+  { group: "3 · ПЛАТФОРМЫ", items: [
+    { label: "Telegram Workspace", icon: MessageCircle },
+    { label: "Donor Manager", icon: RadioTower },
     { label: "TIKTOK Workspace", icon: MessageCircle },
     { label: "INSTAGRAM Workspace", icon: MessageCircle },
     { label: "YOUTUBE Workspace", icon: MessageCircle },
