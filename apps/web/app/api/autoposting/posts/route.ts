@@ -22,10 +22,10 @@ export async function GET(request: Request) {
   const ctx = await access(request);
   if ("response" in ctx) return ctx.response;
   const status = new URL(request.url).searchParams.get("status") || "pending_review";
-  const allowed = ["pending_review", "approved", "rejected", "rejected_auto", "published", "failed"];
-  const statuses = status === "queue" ? ["pending_review", "failed", "approved"] : allowed.includes(status) ? [status] : ["pending_review"];
+  const allowed = ["pending_review", "approved", "publishing", "rejected", "rejected_auto", "published", "failed"];
+  const statuses = status === "queue" ? ["pending_review", "failed", "approved", "publishing"] : allowed.includes(status) ? [status] : ["pending_review"];
   const { data, error } = await ctx.supabase.from("autoposting_posts")
-    .select("id,flow_id,content_item_id,status,original_text,draft_text,source_url,media,provider,model,rejection_reason,last_error,published_message_id,published_at,created_at,updated_at,autoposting_flows(name,auto_publish_enabled)")
+    .select("id,flow_id,content_item_id,status,original_text,draft_text,source_url,media,provider,model,rejection_reason,last_error,published_message_id,published_at,publishing_started_at,created_at,updated_at,autoposting_flows(name,auto_publish_enabled)")
     .eq("organization_id", ctx.organizationId)
     .in("status", statuses)
     .order("created_at", { ascending: false })

@@ -1,11 +1,64 @@
-export type ChatProvider = "ollama" | "openai" | "anthropic" | "gemini";
+export type ChatProvider =
+  | "ollama"
+  | "openai"
+  | "anthropic"
+  | "gemini"
+  | "openrouter"
+  | "deepseek"
+  | "mistral"
+  | "groq";
 
 export const defaultModels: Record<ChatProvider, string> = {
   ollama: process.env.OLLAMA_MODEL || "qwen3.5:9b",
-  openai: "gpt-6-astra",
-  anthropic: "claude-sonnet-5-5",
+  openai: "gpt-6.2-astra",
+  anthropic: "claude-sonnet-5",
   gemini: "gemini-3.8-flash",
+  openrouter: process.env.OPENROUTER_MODEL || "openrouter/auto",
+  deepseek: process.env.DEEPSEEK_MODEL || "deepseek-chat",
+  mistral: process.env.MISTRAL_MODEL || "mistral-large-latest",
+  groq: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
 };
+
+export const providerTitles: Record<ChatProvider, string> = {
+  ollama: "Ollama",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  gemini: "Gemini",
+  openrouter: "OpenRouter",
+  deepseek: "DeepSeek",
+  mistral: "Mistral",
+  groq: "Groq",
+};
+
+/** Провайдеры с OpenAI-совместимым эндпоинтом /chat/completions. */
+export const openAiCompatibleProviders = ["openrouter", "deepseek", "mistral", "groq"] as const;
+
+export type OpenAiCompatibleProvider = (typeof openAiCompatibleProviders)[number];
+
+export const openAiCompatibleEndpoints: Record<OpenAiCompatibleProvider, string> = {
+  openrouter: "https://openrouter.ai/api/v1/chat/completions",
+  deepseek: "https://api.deepseek.com/chat/completions",
+  mistral: "https://api.mistral.ai/v1/chat/completions",
+  groq: "https://api.groq.com/openai/v1/chat/completions",
+};
+
+export function isOpenAiCompatible(provider: ChatProvider): provider is OpenAiCompatibleProvider {
+  return (openAiCompatibleProviders as readonly string[]).includes(provider);
+}
+
+/** Облачные провайдеры, credentials которых хранятся в интеграциях. */
+export const hostedChatProviders = [
+  "openai",
+  "anthropic",
+  "gemini",
+  "openrouter",
+  "deepseek",
+  "mistral",
+  "groq",
+] as const;
+
+/** Порядок попыток: сначала сохранённые облачные ключи, локальная Ollama в конце. */
+export const chatProviderOrder: ChatProvider[] = [...hostedChatProviders, "ollama"];
 
 type ChatMessage = { role: "user" | "assistant" | "system" | "developer"; content: string };
 
@@ -15,7 +68,23 @@ function extractProviderError(payload: unknown): string | null {
   if (error && typeof error === "object" && typeof (error as Record<string, unknown>).message === "string") {
     return (error as Record<string, string>).message;
   }
+  if (typeof error === "string") return error;
   return null;
+}
+
+export function parseOpenAiCompatibleAnswer(result: Record<string, unknown>): string {
+  const choices = result.choices;
+  if (!Array.isArray(choices) || !choices[0] || typeof choices[0] !== "object") return "";
+  const message = (choices[0] as Record<string, unknown>).message;
+  if (!message || typeof message !== "object") return "";
+  const content = (message as Record<string, unknown>).content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.flatMap((part) =>
+      part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string"
+        ? [(part as Record<string, string>).text] : []).join("\n");
+  }
+  return "";
 }
 
 function parseAnswer(provider: ChatProvider, result: Record<string, unknown>): string {
@@ -42,6 +111,8 @@ function parseAnswer(provider: ChatProvider, result: Record<string, unknown>): s
         part && typeof part === "object" && (part as Record<string, unknown>).type === "text" &&
         typeof (part as Record<string, unknown>).text === "string" ? [(part as Record<string, string>).text] : []).join("\n");
     }
+  } else if (isOpenAiCompatible(provider)) {
+    return parseOpenAiCompatibleAnswer(result);
   } else {
     const candidates = result.candidates;
     if (Array.isArray(candidates) && candidates[0] && typeof candidates[0] === "object") {
@@ -96,12 +167,25 @@ export async function generateText(options: {
   } else if (provider === "anthropic") {
     if (!options.secret) throw new Error("Отсутствует ключ Anthropic.");
     endpoint = "https://api.anthropic.com/v1/messages";
-    headers = { "x-api-key": options.secret, "anthropic-version": "2026-10-21" };
+    headers = { "x-api-key": options.secret, "anthropic-version": "2023-06-01" };
     payload = {
       model,
       max_tokens: 1600,
       ...(systemPrompt ? { system: systemPrompt } : {}),
       messages: [{ role: "user", content: userText }],
+    };
+  } else if (isOpenAiCompatible(provider)) {
+    if (!options.secret) throw new Error(`Отсутствует ключ ${providerTitles[provider]}.`);
+    endpoint = openAiCompatibleEndpoints[provider];
+    headers = { Authorization: `Bearer ${options.secret}` };
+    payload = {
+      model,
+      max_tokens: 1600,
+      messages: [
+        ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
+        { role: "user", content: userText },
+      ],
+      stream: false,
     };
   } else {
     if (!options.secret) throw new Error("Отсутствует ключ Gemini.");

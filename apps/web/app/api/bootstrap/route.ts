@@ -26,7 +26,7 @@ export async function POST() {
 
   const { data: memberships, error: membershipError } = await supabase
     .from("memberships")
-    .select("organization_id")
+    .select("organization_id,role")
     .eq("user_id", user.id)
     .limit(1);
   if (membershipError) {
@@ -34,7 +34,13 @@ export async function POST() {
   }
 
   let organizationId = memberships?.[0]?.organization_id as string | undefined;
+  let organizationRole = memberships?.[0]?.role as string | undefined;
   let organizationName = "Personal Workspace";
+  if (organizationId) {
+    const { data: currentOrganization } = await supabase.from("organizations")
+      .select("name").eq("id", organizationId).maybeSingle();
+    if (currentOrganization?.name) organizationName = currentOrganization.name;
+  }
 
   if (!organizationId) {
     const { data: ownedOrganizations } = await supabase
@@ -46,6 +52,7 @@ export async function POST() {
     if (owned) {
       organizationId = owned.id;
       organizationName = owned.name;
+      organizationRole = "owner";
     } else {
       const slug = `personal-${user.id.replaceAll("-", "").slice(0, 12)}`;
       const { data: created, error: createError } = await supabase
@@ -58,6 +65,7 @@ export async function POST() {
       }
       organizationId = created.id;
       organizationName = created.name;
+      organizationRole = "owner";
     }
 
     const { error: ownerError } = await supabase.from("memberships").insert({
@@ -88,5 +96,5 @@ export async function POST() {
     }
   }
 
-  return NextResponse.json({ organizationId, organizationName });
+  return NextResponse.json({ organizationId, organizationName, user: { email: user.email ?? null, displayName: displayName || user.email?.split("@")[0] || "Аккаунт", role: organizationRole || "member" } });
 }

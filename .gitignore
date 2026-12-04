@@ -18,3 +18,11 @@ htmlcov/
 
 # TypeScript incremental compiler cache
 *.tsbuildinfo
+
+# Build artifacts and local backups
+.next.old-*/
+web.build/
+*.bak
+*.bak-*
+.backup-*/
+backups/

@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { decryptIntegrationSecret } from "@/lib/integrations/crypto";
-import { generateText, rewriteSystemPrompt, type ChatProvider } from "@/lib/ai/generate";
+import { generateText, hostedChatProviders, rewriteSystemPrompt, type ChatProvider } from "@/lib/ai/generate";
 import { buildPostReplyMarkup } from "@/lib/telegram/post-buttons";
 import { MEDIA_CAPTION_LIMIT, parsePostMedia, planPublish } from "@/lib/autoposting/media";
 import { readMediaFile } from "@/lib/autoposting/media-server";
 import { maybeIllustrate } from "@/lib/autoposting/illustrate";
+import { consumeModerationAction } from "@/lib/autoposting/moderation-rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -43,7 +44,7 @@ async function resolveSecret(supabase: Awaited<ReturnType<typeof createClient>>,
 }
 
 async function resolveProvider(supabase: Awaited<ReturnType<typeof createClient>>, organizationId: string) {
-  for (const kind of ["openai", "anthropic", "gemini"] as ChatProvider[]) {
+  for (const kind of hostedChatProviders as readonly ChatProvider[]) {
     try {
       const secret = await resolveSecret(supabase, organizationId, kind);
       if (secret) return { provider: kind, secret };
@@ -111,6 +112,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const action = body.action;
   const post = await loadPost(ctx, id);
   if (!post) return NextResponse.json({ error: "Черновик не найден." }, { status: 404 });
+  if (action === "approve" || action === "publish" || action === "reject") {
+    const limit = consumeModerationAction(ctx.organizationId, ctx.user.id);
+    if (!limit.allowed) {
+      return NextResponse.json({ error: limit.message }, { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } });
+    }
+  }
   const now = new Date().toISOString();
 
   if (action === "reject") {
@@ -218,9 +225,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (queueError) return NextResponse.json({ error: "Не удалось поставить черновик в очередь." }, { status: 500 });
       return NextResponse.json({ ok: true, status: "approved", queued: true });
     }
-    if (flow.moderation_enabled !== true) {
-      return NextResponse.json({ error: "Для этого потока публикация возможна только с включённой модерацией и явным одобрением." }, { status: 409 });
-    }
     const { data: channel } = await ctx.supabase.from("telegram_channels")
       .select("id,chat_id,integration_id,can_post_messages,username")
       .eq("id", flow.channel_id).eq("organization_id", ctx.organizationId).maybeSingle();
@@ -236,6 +240,18 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const replyMarkup = buildPostReplyMarkup(flow.post_buttons, { source_url: post.source_url });
     const media = preparedMedia;
     const steps = planPublish(draftText, media, Boolean(replyMarkup));
+    const { data: activeClaim } = await ctx.supabase.from("autoposting_posts")
+      .select("id").eq("organization_id", ctx.organizationId).eq("flow_id", post.flow_id)
+      .eq("status", "publishing").limit(1).maybeSingle();
+    if (activeClaim && activeClaim.id !== post.id) {
+      return NextResponse.json({ error: "Another publication in this flow is still unresolved." }, { status: 409 });
+    }
+    const { data: claim, error: claimError } = await ctx.supabase.from("autoposting_posts")
+      .update({ status: "publishing", publishing_started_at: now, last_error: null, updated_at: now })
+      .eq("id", post.id).eq("organization_id", ctx.organizationId).eq("status", post.status)
+      .select("id").maybeSingle();
+    if (claimError) return NextResponse.json({ error: "Could not reserve publication." }, { status: 500 });
+    if (!claim) return NextResponse.json({ error: "Publication is already being processed." }, { status: 409 });
     try {
       let messageId: string | null = null;
       for (const step of steps) {
@@ -247,18 +263,46 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           continue;
         }
         if (step.method === "sendMediaGroup") {
-          const files: { field: string; filename: string; bytes: Buffer; mime: string }[] = [];
-          const group: Record<string, unknown>[] = [];
-          for (const [i, item] of media.items.entries()) {
-            const file = readMediaFile(item.relpath);
-            if (!file) continue;
-            const field = `file${i}`;
-            files.push({ field, filename: item.relpath.split("/").pop() || `${field}`, bytes: file.bytes, mime: item.mime });
-            group.push({ type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` });
+          // Telegram cloud Bot API limits each multipart request to 50 MB.
+          // Keep headroom for multipart boundaries and send oversized albums in ordered batches.
+          const maxBatchBytes = 45 * 1024 * 1024;
+          const batches: typeof media.items[] = [];
+          let batch: typeof media.items = [];
+          let batchBytes = 0;
+          for (const item of media.items) {
+            const nextBytes = Number(item.bytes) || 0;
+            if (batch.length && (batch.length >= 10 || batchBytes + nextBytes > maxBatchBytes)) {
+              batches.push(batch);
+              batch = [];
+              batchBytes = 0;
+            }
+            batch.push(item);
+            batchBytes += nextBytes;
           }
-          if (!group.length) throw new Error("Не удалось прочитать медиафайлы для альбома.");
-          const result = await sendTelegram(token, "sendMediaGroup", { chat_id: channel.chat_id, media: group }, files);
-          if (!messageId) messageId = firstMessageId(result);
+          if (batch.length) batches.push(batch);
+          for (const batchItems of batches) {
+            if (batchItems.length === 1) {
+              const item = batchItems[0];
+              const file = readMediaFile(item.relpath);
+              if (!file) throw new Error(`Не удалось прочитать медиафайл: ${item.relpath}`);
+              const field = item.kind === "video" ? "video" : "photo";
+              const result = await sendTelegram(token, item.kind === "video" ? "sendVideo" : "sendPhoto",
+                { chat_id: channel.chat_id }, [{ field, filename: item.relpath.split("/").pop() || field, bytes: file.bytes, mime: item.mime }]);
+              if (!messageId) messageId = firstMessageId(result);
+              continue;
+            }
+            const files: { field: string; filename: string; bytes: Buffer; mime: string }[] = [];
+            const group: Record<string, unknown>[] = [];
+            for (const [i, item] of batchItems.entries()) {
+              const file = readMediaFile(item.relpath);
+              if (!file) throw new Error(`Не удалось прочитать медиафайл: ${item.relpath}`);
+              const field = `file${i}`;
+              files.push({ field, filename: item.relpath.split("/").pop() || `${field}`, bytes: file.bytes, mime: item.mime });
+              group.push({ type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` });
+            }
+            const result = await sendTelegram(token, "sendMediaGroup", { chat_id: channel.chat_id, media: group }, files);
+            if (!messageId) messageId = firstMessageId(result);
+          }
           continue;
         }
         const item = media.items[0];
@@ -273,6 +317,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       }
       const { error } = await ctx.supabase.from("autoposting_posts").update({
         status: "published",
+        publishing_started_at: null,
         draft_text: draftText,
         published_message_id: messageId,
         published_chat_id: channel.chat_id,
@@ -281,14 +326,14 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         reviewed_at: now,
         last_error: null,
         updated_at: now,
-      }).eq("id", post.id).eq("organization_id", ctx.organizationId);
+      }).eq("id", post.id).eq("organization_id", ctx.organizationId).eq("status", "publishing");
       if (error) return NextResponse.json({ error: "Пост отправлен, но не удалось обновить статус черновика." }, { status: 500 });
       return NextResponse.json({ ok: true, status: "published", messageId });
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 500) : "Ошибка публикации в Telegram.";
       await ctx.supabase.from("autoposting_posts").update({
-        status: "failed", last_error: message, draft_text: draftText, updated_at: now,
-      }).eq("id", post.id).eq("organization_id", ctx.organizationId);
+        last_error: message, draft_text: draftText, updated_at: now,
+      }).eq("id", post.id).eq("organization_id", ctx.organizationId).eq("status", "publishing");
       return NextResponse.json({ error: message }, { status: 502 });
     }
   }

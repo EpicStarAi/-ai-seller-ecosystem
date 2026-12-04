@@ -21,8 +21,8 @@ const AD_RULES = [
 
 const DEFAULT_MODELS = {
   ollama: process.env.OLLAMA_MODEL || "qwen3.5:9b",
-  openai: "gpt-6-astra",
-  anthropic: "claude-sonnet-5-5",
+  openai: "gpt-6.2-astra",
+  anthropic: "claude-sonnet-5",
   gemini: "gemini-3.8-flash",
 };
 
@@ -163,7 +163,7 @@ async function generateText(provider, secret, model, systemPrompt, userText) {
   } else if (provider === "anthropic") {
     endpoint = "https://api.anthropic.com/v1/messages";
     headers["x-api-key"] = secret;
-    headers["anthropic-version"] = "2026-10-21";
+    headers["anthropic-version"] = "2023-06-01";
     payload = { model, max_tokens: 1600, system: systemPrompt, messages: [{ role: "user", content: userText }] };
   } else {
     endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
@@ -342,16 +342,32 @@ function extractMedia(metadata) {
 }
 
 async function rewriteOnce() {
-  const items = await sb("telegram_content_items?select=id,organization_id,flow_id,donor_id,source_url,source_message_id,title,body,metadata,created_at&order=created_at.desc&limit=40");
-  if (!Array.isArray(items) || items.length === 0) {
+  // Oldest-first: a fixed "newest N" window permanently starves items that were
+  // skipped once (worker downtime, provider failure), so the backlog must be
+  // derived from items that have no draft yet, not from the newest slice.
+  const keys = await sb("telegram_content_items?select=id,flow_id,created_at&order=created_at.asc&limit=5000");
+  if (!Array.isArray(keys) || keys.length === 0) {
     log("rewrite: no content items");
     return { processed: 0, pending: 0, rejected: 0, skipped: 0 };
   }
   const existing = await sb("autoposting_posts?select=flow_id,content_item_id");
   const seen = new Set((existing || []).map((row) => `${row.flow_id}:${row.content_item_id}`));
+  const backlog = keys.filter((row) => !seen.has(`${row.flow_id}:${row.id}`)).slice(0, 8);
+  let items = [];
+  if (backlog.length) {
+    const ids = backlog.map((row) => row.id).join(",");
+    items = await sb(`telegram_content_items?id=in.(${ids})&select=id,organization_id,flow_id,donor_id,source_url,source_message_id,title,body,metadata,created_at`);
+    const order = new Map(backlog.map((row, index) => [row.id, index]));
+    if (Array.isArray(items)) items.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    log("rewrite: no backlog without drafts", { content_items: keys.length, with_drafts: seen.size });
+    return { processed: 0, pending: 0, rejected: 0, skipped: 0 };
+  }
   const flowCache = new Map();
   const providerCache = new Map();
-  let pending = 0, rejected = 0, skipped = 0, processed = 0;
+  const donorCache = new Map();
+  let pending = 0, rejected = 0, skipped = 0, processed = 0, autoApproved = 0;
   for (const item of items) {
     const key = `${item.flow_id}:${item.id}`;
     if (seen.has(key)) { skipped += 1; continue; }
@@ -363,6 +379,12 @@ async function rewriteOnce() {
       if (flow) flowCache.set(item.flow_id, flow);
     }
     if (!flow) { log("rewrite: missing flow, skip item"); skipped += 1; continue; }
+    let autoApprove = donorCache.get(item.donor_id);
+    if (autoApprove === undefined) {
+      const donorRows = await sb(`autoposting_donors?id=eq.${item.donor_id}&select=id,metadata`);
+      autoApprove = donorRows?.[0]?.metadata?.auto_publish === true;
+      donorCache.set(item.donor_id, autoApprove);
+    }
     const original = [item.title, item.body].filter(Boolean).join("\n\n").trim() || "[Публикация без текста]";
     const ad = detectDonorAd(original);
     const now = new Date().toISOString();
@@ -420,7 +442,7 @@ async function rewriteOnce() {
           organization_id: item.organization_id,
           flow_id: item.flow_id,
           content_item_id: item.id,
-          status: "pending_review",
+          status: autoApprove ? "approved" : "pending_review",
           original_text: original.slice(0, 20000),
           draft_text: generated.text,
           source_url: item.source_url || null,
@@ -430,18 +452,18 @@ async function rewriteOnce() {
           updated_at: now,
         },
       });
-      pending += 1;
+      if (autoApprove) autoApproved += 1; else pending += 1;
       processed += 1;
       seen.add(key);
-      log("rewrite: draft ready", generated.provider, generated.model, media.illustration || "no_illustration");
+      log(autoApprove ? "rewrite: draft auto-approved (donor automation)" : "rewrite: draft ready", generated.provider, generated.model, media.illustration || "no_illustration");
     } catch (error) {
       log("rewrite: all providers or insert failed, will retry later", error instanceof Error ? error.message : "error");
       // Keep going so later items (including auto-rejected ads) are not stuck behind one AI failure.
       continue;
     }
   }
-  log("rewrite done", { processed, pending, rejected, skipped });
-  return { processed, pending, rejected, skipped };
+  log("rewrite done", { processed, pending, auto_approved: autoApproved, rejected, skipped });
+  return { processed, pending, autoApproved, rejected, skipped };
 }
 
 async function dryRunPublish() {
@@ -512,9 +534,10 @@ function slotMatches(now, slots, lastAt, timeZone) {
 }
 
 function isIntervalDue(now, lastAt, minutes) {
+  const safeMinutes = Math.max(5, Number(minutes) || 5);
   if (!lastAt) return true;
   const elapsed = (now.getTime() - new Date(lastAt).getTime()) / 60000;
-  return elapsed >= minutes;
+  return elapsed >= safeMinutes;
 }
 
 async function sendTelegram(token, method, payload, files) {
@@ -579,14 +602,45 @@ async function publishDue() {
     return { published: 0 };
   }
   const now = new Date();
+  const channelLastPublished = new Map();
   let published = 0;
   for (const flow of flows) {
     if (flow.auto_publish_enabled !== true) continue;
     const due = flow.auto_publish_mode === "slots"
       ? Boolean(slotMatches(now, flow.auto_publish_slots, flow.auto_publish_last_at, flow.auto_publish_timezone || "Europe/Kyiv"))
-      : isIntervalDue(now, flow.auto_publish_last_at, Number(flow.auto_publish_interval_minutes) || 60);
+      : isIntervalDue(now, flow.auto_publish_last_at, Number(flow.auto_publish_interval_minutes) || 5);
     if (!due) continue;
-    const rows = await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.approved&select=id,organization_id,flow_id,draft_text,source_url,media&order=created_at.desc&limit=1`);
+    const inFlight = await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.publishing&select=id&limit=1`);
+    if (Array.isArray(inFlight) && inFlight.length) {
+      log("schedule: flow paused by unresolved publishing claim", flow.name || flow.id);
+      continue;
+    }
+    const channels = await sb(`telegram_channels?id=eq.${flow.channel_id}&select=id,chat_id,integration_id,can_post_messages`);
+    const channel = channels?.[0];
+    if (!channel?.can_post_messages || !channel.chat_id) {
+      log("schedule: channel cannot post, skip flow");
+      continue;
+    }
+    // Global per-channel gap: even with several flows targeting one channel,
+    // or a manual publish just before the tick, posts stay >= 5 minutes apart.
+    let lastChannelAt = channelLastPublished.get(channel.chat_id);
+    if (isIntervalDue(now, lastChannelAt, 5)) {
+      const lastChannelPosts = await sb(`autoposting_posts?published_chat_id=eq.${channel.chat_id}&status=eq.published&select=published_at&order=published_at.desc&limit=1`);
+      lastChannelAt = lastChannelPosts?.[0]?.published_at || lastChannelAt;
+    }
+    if (!isIntervalDue(now, lastChannelAt, 5)) {
+      log("schedule: channel cooldown, skip flow", flow.name || flow.id);
+      continue;
+    }
+    // Random pick instead of FIFO: a fresh approved post must not wait behind
+    // the whole backlog, because the news agenda changes every ~30 minutes.
+    const candidates = await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.approved&select=id&limit=5000`);
+    const picked = Array.isArray(candidates) && candidates.length
+      ? candidates[Math.floor(Math.random() * candidates.length)]
+      : null;
+    const rows = picked
+      ? await sb(`autoposting_posts?id=eq.${picked.id}&select=id,organization_id,flow_id,draft_text,source_url,media&limit=1`)
+      : [];
     const post = rows?.[0];
     if (!post) continue;
     const text = String(post.draft_text || "").trim();
@@ -595,12 +649,6 @@ async function publishDue() {
     if (!text && !items.length) {
       await sb(`autoposting_posts?id=eq.${post.id}`, { method: "PATCH", prefer: "return=minimal", body: { status: "failed", last_error: "empty approved draft", updated_at: now.toISOString() } });
       log("schedule: empty approved draft marked failed");
-      continue;
-    }
-    const channels = await sb(`telegram_channels?id=eq.${flow.channel_id}&select=id,chat_id,integration_id,can_post_messages`);
-    const channel = channels?.[0];
-    if (!channel?.can_post_messages || !channel.chat_id) {
-      log("schedule: channel cannot post, skip flow");
       continue;
     }
     const secrets = await sb(`integration_secrets?integration_id=eq.${channel.integration_id}&select=nonce,ciphertext`);
@@ -630,6 +678,8 @@ async function publishDue() {
       steps.push({ method: "sendMessage", caption: false, buttons: Boolean(reply_markup) });
     }
     const stamp = now.toISOString();
+    const claim = await sb(`autoposting_posts?id=eq.${post.id}&status=eq.approved`, { method: "PATCH", prefer: "return=representation", body: { status: "publishing", publishing_started_at: stamp, last_error: null, updated_at: stamp } });
+    if (!Array.isArray(claim) || claim.length !== 1) { log("schedule: claim lost", post.id); continue; }
     try {
       let messageId = null;
       for (const step of steps) {
@@ -641,18 +691,46 @@ async function publishDue() {
           continue;
         }
         if (step.method === "sendMediaGroup") {
-          const files = [];
-          const group = [];
-          items.forEach((item, i) => {
-            const file = readStoredMedia(item.relpath);
-            if (!file) return;
-            const field = `file${i}`;
-            files.push({ field, filename: file.filename, bytes: file.bytes, mime: item.mime || "application/octet-stream" });
-            group.push({ type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` });
-          });
-          if (!group.length) throw new Error("media files missing");
-          const result = await sendTelegram(token, "sendMediaGroup", { chat_id: channel.chat_id, media: group }, files);
-          if (!messageId) messageId = firstMessageId(result);
+          // Telegram cloud Bot API limits each multipart request to 50 MB.
+          // Keep headroom for multipart boundaries and preserve order across batches.
+          const maxBatchBytes = 45 * 1024 * 1024;
+          const batches = [];
+          let batch = [];
+          let batchBytes = 0;
+          for (const item of items) {
+            const nextBytes = Number(item.bytes) || 0;
+            if (batch.length && (batch.length >= 10 || batchBytes + nextBytes > maxBatchBytes)) {
+              batches.push(batch);
+              batch = [];
+              batchBytes = 0;
+            }
+            batch.push(item);
+            batchBytes += nextBytes;
+          }
+          if (batch.length) batches.push(batch);
+          for (const batchItems of batches) {
+            if (batchItems.length === 1) {
+              const item = batchItems[0];
+              const file = readStoredMedia(item.relpath);
+              if (!file) throw new Error(`media file missing: ${item.relpath}`);
+              const field = item.kind === "video" ? "video" : "photo";
+              const result = await sendTelegram(token, item.kind === "video" ? "sendVideo" : "sendPhoto",
+                { chat_id: channel.chat_id }, [{ field, filename: file.filename, bytes: file.bytes, mime: item.mime || "application/octet-stream" }]);
+              if (!messageId) messageId = firstMessageId(result);
+              continue;
+            }
+            const files = [];
+            const group = [];
+            for (const [i, item] of batchItems.entries()) {
+              const file = readStoredMedia(item.relpath);
+              if (!file) throw new Error(`media file missing: ${item.relpath}`);
+              const field = `file${i}`;
+              files.push({ field, filename: file.filename, bytes: file.bytes, mime: item.mime || "application/octet-stream" });
+              group.push({ type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` });
+            }
+            const result = await sendTelegram(token, "sendMediaGroup", { chat_id: channel.chat_id, media: group }, files);
+            if (!messageId) messageId = firstMessageId(result);
+          }
           continue;
         }
         const item = items[0];
@@ -665,26 +743,31 @@ async function publishDue() {
         const result = await sendTelegram(token, step.method, payload, [{ field, filename: file.filename, bytes: file.bytes, mime: item.mime || "application/octet-stream" }]);
         if (!messageId) messageId = firstMessageId(result);
       }
-      await sb(`autoposting_posts?id=eq.${post.id}`, {
+      // Record the send before DB finalization: if finalization fails, the post is
+      // still live in the channel and the next flow must respect the 5-minute gap.
+      const publishedStamp = new Date().toISOString();
+      channelLastPublished.set(channel.chat_id, publishedStamp);
+      const completed = await sb(`autoposting_posts?id=eq.${post.id}&status=eq.publishing`, {
         method: "PATCH",
-        prefer: "return=minimal",
-        body: { status: "published", published_message_id: messageId, published_chat_id: channel.chat_id, published_at: stamp, last_error: null, updated_at: stamp },
+        prefer: "return=representation",
+        body: { status: "published", published_message_id: messageId, published_chat_id: channel.chat_id, published_at: publishedStamp, publishing_started_at: null, last_error: null, updated_at: publishedStamp },
       });
+      if (!Array.isArray(completed) || completed.length !== 1) throw new Error("Publish sent; status finalization needs manual reconciliation");
       await sb(`autoposting_flows?id=eq.${flow.id}`, {
         method: "PATCH",
         prefer: "return=minimal",
-        body: { auto_publish_last_at: stamp, updated_at: stamp },
+        body: { auto_publish_last_at: publishedStamp, updated_at: publishedStamp },
       });
       published += 1;
       log("schedule: published approved draft", flow.name || flow.id);
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 500) : "scheduled publish failed";
-      await sb(`autoposting_posts?id=eq.${post.id}`, {
+      await sb(`autoposting_posts?id=eq.${post.id}&status=eq.publishing`, {
         method: "PATCH",
         prefer: "return=minimal",
-        body: { status: "failed", last_error: message, updated_at: stamp },
+        body: { last_error: message, updated_at: stamp },
       });
-      log("schedule: publish failed", message);
+      log("schedule: outcome needs manual reconciliation; automatic retry blocked", message);
     }
   }
   log("schedule done", { published, enabled_flows: flows.length });

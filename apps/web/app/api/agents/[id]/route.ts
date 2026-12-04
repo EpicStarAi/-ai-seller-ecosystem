@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { chatProviderOrder } from "@/lib/ai/generate";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 type Ctx={params:Promise<{id:string}>};
@@ -16,12 +17,12 @@ export async function PATCH(request:Request,{params}:Ctx){
  const {db,user,organizationId}=await getContext();if(!user)return NextResponse.json({error:"Требуется авторизация."},{status:401});const {id}=await params;
  let body:any;try{body=await request.json();}catch{return NextResponse.json({error:"Некорректный JSON."},{status:400});}
  const name=typeof body.name==="string"?body.name.trim():"";const d=body.definition;
- if(!name||name.length>100||!d||typeof d.role!=="string"||typeof d.instructions!=="string"||!["ollama","openai","anthropic","gemini"].includes(d.provider)||typeof d.model!=="string")return NextResponse.json({error:"Проверьте конфигурацию."},{status:422});
+ if(!name||name.length>100||!d||typeof d.role!=="string"||typeof d.instructions!=="string"||!chatProviderOrder.includes(d.provider)||typeof d.model!=="string")return NextResponse.json({error:"Проверьте конфигурацию."},{status:422});
  const {data:agent,error}=await db.from("agents").update({name}).eq("id",id).eq("organization_id",organizationId).select("id,name,status").maybeSingle();
  if(error||!agent)return NextResponse.json({error:"Агент не найден или нет доступа."},{status:404});
  const {data:versions}=await db.from("agent_versions").select("version").eq("agent_id",id).eq("organization_id",organizationId).order("version",{ascending:false}).limit(1);
  const version=(versions?.[0]?.version||0)+1;
- const {error:ve}=await db.from("agent_versions").insert({organization_id:organizationId,agent_id:id,version,definition:{role:d.role,provider:d.provider,model:d.model,instructions:d.instructions},policy:{}});
+ const {error:ve}=await db.from("agent_versions").insert({organization_id:organizationId,agent_id:id,version,definition:{role:d.role,provider:d.provider,model:d.model,instructions:d.instructions,category:typeof d.category==="string"?d.category.slice(0,60):""},policy:{}});
  if(ve)return NextResponse.json({error:"Не удалось сохранить новую версию."},{status:500});
  return NextResponse.json({agent:{...agent,definition:d,version}});
 }

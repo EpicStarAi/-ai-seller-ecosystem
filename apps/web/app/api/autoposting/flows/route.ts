@@ -60,10 +60,10 @@ function parsePayload(body: any) {
     const mode = body.autoPublishMode ?? body.auto_publish_mode;
     value.auto_publish_mode = mode === "slots" ? "slots" : "interval";
     const interval = Number(body.autoPublishIntervalMinutes ?? body.auto_publish_interval_minutes ?? 60);
-    if (value.auto_publish_mode === "interval" && (!Number.isInteger(interval) || interval < 30 || interval > 43200)) {
-      return { error: "Интервал автопубликации должен быть от 30 до 43200 минут." };
+    if (value.auto_publish_mode === "interval" && (!Number.isInteger(interval) || interval < 5 || interval > 43200)) {
+      return { error: "Интервал автопубликации должен быть от 5 до 43200 минут." };
     }
-    value.auto_publish_interval_minutes = Number.isInteger(interval) && interval >= 30 ? interval : 60;
+    value.auto_publish_interval_minutes = Number.isInteger(interval) && interval >= 5 ? interval : 60;
     const rawSlots = body.autoPublishSlots ?? body.auto_publish_slots ?? [];
     const slots = Array.isArray(rawSlots)
       ? rawSlots.filter((item: unknown) => typeof item === "string" && /^\d{2}:\d{2}$/.test(item)).slice(0, 12)
@@ -128,7 +128,7 @@ export async function PATCH(request: Request) {
   const { data: channel } = await ctx.supabase.from("telegram_channels").select("id,can_post_messages")
     .eq("id", parsed.value.channel_id).eq("organization_id", organizationId).maybeSingle();
   if (!channel?.can_post_messages) return NextResponse.json({ error: "Канал не подключён или публикация запрещена." }, { status: 422 });
-  const { data, error } = await ctx.supabase.from("autoposting_flows").update({ ...parsed.value, status: "draft", updated_at: new Date().toISOString() })
+  const { data, error } = await ctx.supabase.from("autoposting_flows").update({ ...parsed.value, updated_at: new Date().toISOString() })
     .eq("id", id).eq("organization_id", organizationId).select("id,name,status,updated_at").maybeSingle();
   if (error || !data) return NextResponse.json({ error: "Не удалось обновить поток." }, { status: 500 });
   return NextResponse.json({ flow: data, message: "Изменения сохранены. Поток остаётся черновиком." });
