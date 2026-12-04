@@ -8,6 +8,9 @@ const PUBLIC_API_ROUTES = [
   "/api/bot-replies/hook/",
   "/api/auth/telegram",
   "/api/health",
+  // Validates the Supabase session itself (cookie or Authorization: Bearer),
+  // so mini-app webviews without third-party cookies still reach it.
+  "/api/account/telegram",
 ];
 
 function isPublicApiRoute(pathname: string): boolean {
@@ -64,9 +67,12 @@ export async function middleware(request: NextRequest) {
   const isAuthCallback = pathname.startsWith("/auth/callback");
   const isAuthSignout = pathname === "/auth/signout";
   const isApiRoute = pathname.startsWith("/api/");
+  // Public marketing/tools pages: no session required, indexable by search engines.
+  const isPublicPage = pathname === "/tools" || pathname.startsWith("/tools/") ||
+    pathname === "/robots.txt" || pathname === "/sitemap.xml";
 
   // Allow public routes
-  if (isLogin || isAuthCallback || isAuthSignout || isPublicApiRoute(pathname)) {
+  if (isLogin || isAuthCallback || isAuthSignout || isPublicPage || isPublicApiRoute(pathname)) {
     return response;
   }
 

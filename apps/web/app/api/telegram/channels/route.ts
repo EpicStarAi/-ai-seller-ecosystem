@@ -17,7 +17,7 @@ async function context(request: Request, adminOnly = false, requestedIntegration
   if (error || !membership || (adminOnly && !["owner", "admin"].includes(membership.role))) {
     return { response: NextResponse.json({ error: "Нет прав на управление каналами этого рабочего пространства." }, { status: 403 }) };
   }
-  if (!requestedIntegrationId) return { supabase, organizationId };
+  if (!requestedIntegrationId) return { supabase, organizationId, user };
   const { data: integration, error: integrationError } = await supabase.from("integrations")
     .select("id,kind").eq("id", requestedIntegrationId).eq("organization_id", organizationId)
     .eq("kind", "telegram").eq("status", "connected").maybeSingle();
@@ -28,7 +28,7 @@ async function context(request: Request, adminOnly = false, requestedIntegration
   let token: string;
   try { token = decryptIntegrationSecret(stored.nonce, stored.ciphertext, organizationId, "telegram"); }
   catch { return { response: NextResponse.json({ error: "Не удалось расшифровать Telegram credential." }, { status: 500 }) }; }
-  return { supabase, organizationId, integrationId: integration.id, token };
+  return { supabase, organizationId, user, integrationId: integration.id, token };
 }
 
 async function telegram(token: string, method: string, payload: Record<string, unknown> = {}) {
@@ -39,6 +39,34 @@ async function telegram(token: string, method: string, payload: Record<string, u
   const data = await response.json();
   if (!response.ok || !data.ok) throw new Error(typeof data.description === "string" ? data.description : "Telegram Bot API request failed.");
   return data.result;
+}
+
+async function ensureTelegramFlow(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  organizationId: string,
+  userId: string,
+  channel: { id: string; title: string },
+) {
+  // Donor Manager and Telegram intake select autoposting flows, not channels.
+  // Keep a draft Telegram-source flow for every connected channel so a newly
+  // added channel is visible there without a manual flow setup.
+  const { data: existing, error: existingError } = await supabase.from("autoposting_flows")
+    .select("id").eq("organization_id", organizationId).eq("channel_id", channel.id)
+    .eq("source_type", "telegram_channels").limit(1).maybeSingle();
+  if (existingError) return;
+  if (existing) return;
+  const { error } = await supabase.from("autoposting_flows").insert({
+    organization_id: organizationId,
+    channel_id: channel.id,
+    name: `${channel.title} — Telegram-каналы`,
+    source_type: "telegram_channels",
+    keywords: [],
+    ai_prompt: `Перепиши пост для Telegram-канала «${channel.title}»: сохрани факты, имена, даты, цифры и ссылки, убери воду, сделай короткие абзацы и цепляющий первый абзац. Не добавляй вымышленные детали и рекламу.`,
+    moderation_enabled: true,
+    status: "draft",
+    created_by: userId,
+  });
+  if (error) console.error("ensureTelegramFlow:", error.message);
 }
 
 export async function GET(request: Request) {
@@ -95,6 +123,7 @@ export async function POST(request: Request) {
     const { data, error } = await ctx.supabase.from("telegram_channels").upsert(row, { onConflict: "organization_id,chat_id,integration_id" })
       .select("id,integration_id,chat_id,username,title,chat_type,bot_status,can_post_messages,created_at,updated_at").single();
     if (error) return NextResponse.json({ error: "Чат проверен, но не удалось сохранить запись." }, { status: 500 });
+    await ensureTelegramFlow(ctx.supabase, ctx.organizationId, ctx.user.id, data);
     return NextResponse.json({ channel: data });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Не удалось проверить чат через Telegram.";

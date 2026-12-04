@@ -51,9 +51,9 @@ function scheduleLabel(flow: QueueFlow) {
   if (flow.scheduleMode === "slots" && flow.slots.length) {
     return `Слоты ${flow.slots.slice(0, 4).join(", ")}${flow.slots.length > 4 ? "…" : ""} · ${flow.timezone}`;
   }
-  const minutes = flow.intervalMinutes;
+  const minutes = Math.max(5, flow.intervalMinutes);
   const human = minutes % 60 === 0 ? `${minutes / 60} ч` : `${minutes} мин`;
-  return `Каждые ${human} · ${flow.timezone}`;
+  return `Случайный пост, пауза от ${human} · ${flow.timezone}`;
 }
 
 export default function PublicationQueuePanel() {
@@ -118,7 +118,7 @@ export default function PublicationQueuePanel() {
   return <section className="panel settings-panel">
     <div className="settings-panel-head">
       <span className="settings-icon"><ClipboardCheck/></span>
-      <div><h2>Очередь публикаций</h2><p>Карточки каналов: что ждёт проверки, что стоит в очереди автопубликации и когда уйдёт следующий пост.</p></div>
+      <div><h2>Очередь публикаций</h2><p>Карточки каналов: что ждёт проверки, что стоит в очереди автопубликации. Следующий пост выбирается случайно, минимальный интервал — 5 минут.</p></div>
       <button className="secondary" style={{ marginLeft: "auto" }} disabled={refreshing || !organizationId} onClick={refresh}>
         <RefreshCw size={14} className={refreshing ? "spin" : undefined}/> Обновить
       </button>
@@ -176,7 +176,7 @@ export default function PublicationQueuePanel() {
     <div className="queue-foot">
       <a className="secondary-button" href="/?section=moderation" style={{ display: "inline-flex", alignItems: "center", gap: 7, textDecoration: "none" }}><ClipboardCheck size={14}/> Открыть модерацию</a>
       <a className="secondary-button" href="/?section=autoposting" style={{ display: "inline-flex", alignItems: "center", gap: 7, textDecoration: "none" }}><Send size={14}/> Настроить автопостинг</a>
-      <small>Очередь обновляется автоматически раз в минуту. Посты отправляет сервис autoposting-worker по расписанию потока.</small>
+      <small>Очередь обновляется автоматически раз в минуту. Посты отправляет autoposting-worker по расписанию потока: случайный одобренный пост, но не чаще одного раза в 5 минут.</small>
     </div>
   </section>;
 }

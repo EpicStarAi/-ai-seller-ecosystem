@@ -43,7 +43,19 @@ async function telegram(token: string, method: string, payload: Record<string, u
 export async function GET(request: Request) {
   const ctx = await context(request);
   if ("response" in ctx) return ctx.response;
-  const flowId = new URL(request.url).searchParams.get("flowId") || "";
+  const url = new URL(request.url);
+  if (url.searchParams.get("counts") === "1") {
+    const { data, error } = await ctx.supabase.from("autoposting_donors")
+      .select("flow_id").eq("organization_id", ctx.organizationId);
+    if (error) return NextResponse.json({ error: "Не удалось загрузить источники." }, { status: 500 });
+    const counts: Record<string, number> = {};
+    for (const row of data ?? []) {
+      const key = String(row.flow_id);
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return NextResponse.json({ counts });
+  }
+  const flowId = url.searchParams.get("flowId") || "";
   if (!flowId) return NextResponse.json({ error: "Не указан поток." }, { status: 400 });
   const { data: flow } = await ctx.supabase.from("autoposting_flows").select("id,source_type")
     .eq("id", flowId).eq("organization_id", ctx.organizationId).maybeSingle();
