@@ -1,0 +1,31 @@
+name: Deploy web
+
+# Пуш в main сразу выкатывает сайт seller.puseta.website:
+# GitHub Actions заходит на сервер по ключу DEPLOY_SSH_KEY, а ключ на сервере
+# ограничен одной командой (/usr/local/bin/ai-seller-deploy), поэтому даже при
+# утечке он умеет только запускать деплой.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H 94.72.100.167 >> ~/.ssh/known_hosts
+
+      - name: Deploy on the server
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 \
+            root@94.72.100.167 deploy
