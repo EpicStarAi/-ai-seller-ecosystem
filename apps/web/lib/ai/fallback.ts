@@ -1,18 +1,16 @@
 import "server-only";
 
 import { decryptIntegrationSecret } from "@/lib/integrations/crypto";
-import { generateText, type ChatProvider, defaultModels } from "@/lib/ai/generate";
+import { defaultModels, generateText, hostedChatProviders, type ChatProvider } from "@/lib/ai/generate";
 import { createServiceClient } from "@/lib/supabase/service";
-
-const ORDER: ChatProvider[] = ["openai", "anthropic", "gemini", "ollama"];
 
 export async function loadChatProviders(organizationId: string) {
   const supabase = createServiceClient();
   const { data: integrations } = await supabase.from("integrations")
     .select("id,kind").eq("organization_id", organizationId).eq("status", "connected")
-    .in("kind", ["openai", "anthropic", "gemini"]);
+    .in("kind", [...hostedChatProviders]);
   const providers: { provider: ChatProvider; secret?: string; model: string }[] = [];
-  for (const kind of ["openai", "anthropic", "gemini"] as ChatProvider[]) {
+  for (const kind of hostedChatProviders) {
     const chosen = (integrations || []).find((row) => row.kind === kind);
     if (!chosen) continue;
     const { data: secret } = await supabase.from("integration_secrets")

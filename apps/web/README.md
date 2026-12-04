@@ -40,3 +40,30 @@ The application uses `@supabase/ssr` with cookie-based PKCE sessions. Protected 
 ## Important
 
 Authentication is connected to Supabase Auth, but organization provisioning and the FastAPI organization API are not yet wired into the signup flow. Do not enter provider API keys in the browser.
+
+## Telegram mini app login (initData)
+
+The workspace can be opened as a Telegram mini app (bot menu button → `https://seller.puseta.website/`).
+In that case the browser runs inside an iframe on `web.telegram.org`, so:
+
+- Supabase session cookies are written with `SameSite=None; Secure` (`lib/supabase/cookie-options.ts`),
+  otherwise the browser never sends them inside the iframe and every navigation lands on `/login`.
+- `/login` reads `Telegram.WebApp.initData` and posts it to `/api/auth/telegram`
+  (`lib/telegram/init-data.ts` verifies the HMAC-SHA256 signature with the bot token stored in
+  `integrations` + `integration_secrets`, and rejects data older than 24 hours).
+- The handler issues a Supabase session, then the mini app redirects to `/`.
+
+Server environment:
+
+- `TELEGRAM_WEBAPP_ALLOWED_IDS` — comma-separated allow-list of Telegram user ids that may sign in
+  through the mini app. Format `123456789` (new placeholder account `tg123456789@telegram.local`,
+  membership `admin` in the bot's organization) or `123456789:owner@example.com` (login into an
+  existing Supabase account). Empty or missing means every mini-app login is rejected with HTTP 403,
+  and the password form is the only way in.
+- Bot tokens are read from the `integrations` table (`kind = 'telegram'`, `status = 'connected'`);
+  the bot that opened the mini app must be connected to the workspace.
+
+Anything that mutates state through `/api/*` is protected against CSRF with an Origin/Referer check
+(`lib/security/csrf.ts`), because `SameSite=None` cookies travel on cross-site requests. Telegram
+webhooks (`/api/bot-replies/hook/*`) and `/api/auth/telegram` are exempt: they authenticate without
+the session cookie.

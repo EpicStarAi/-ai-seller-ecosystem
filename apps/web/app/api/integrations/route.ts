@@ -2,12 +2,12 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import { encryptIntegrationSecret } from "@/lib/integrations/crypto";
-import { verifyProvider, type IntegrationProvider } from "@/lib/integrations/providers";
+import { INTEGRATION_PROVIDERS, verifyProvider, type IntegrationProvider } from "@/lib/integrations/providers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const allowedProviders = new Set<IntegrationProvider>(["telegram", "openai", "anthropic", "gemini"]);
+const allowedProviders = new Set<string>(INTEGRATION_PROVIDERS);
 
 async function authenticatedUser() {
   const supabase = await createClient();

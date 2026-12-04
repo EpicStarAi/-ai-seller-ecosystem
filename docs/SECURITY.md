@@ -17,3 +17,13 @@ Use supported official APIs. Require appropriate consent/legal basis for outboun
 
 ## Operations
 TLS, encryption at rest, managed backups and restore tests. Dependency/secret/container scanning, SAST, incident response, retention schedules and data export/deletion.
+## CSRF and session cookies
+The Telegram mini app runs the workspace inside a cross-site iframe, so Supabase session cookies use
+`SameSite=None; Secure`. `SameSite=None` removes the browser's built-in CSRF protection, therefore
+every mutating `/api/*` request (`POST`, `PUT`, `PATCH`, `DELETE`) is validated in `middleware.ts`
+against `lib/security/csrf.ts`: the `Origin` header (or `Referer` as a fallback) must match the
+request host or `NEXT_PUBLIC_SITE_URL`, otherwise the request is rejected with `403` before any
+handler runs. Exemptions are limited to routes that do not authenticate with the session cookie:
+Telegram bot webhooks (`/api/bot-replies/hook/*`, secret token in the path) and the mini-app login
+`/api/auth/telegram` (HMAC-SHA256 signature over `initData`, plus an id allow-list). Adding a new
+exemption requires a different, non-cookie authentication mechanism.

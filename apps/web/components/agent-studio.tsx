@@ -2,13 +2,25 @@
 import { useEffect, useState } from "react";
 import { Bot, Plus, Save, Trash2, X, Play, History, RefreshCw } from "lucide-react";
 
-type Agent = { id: string; name: string; status: string; version?: number; definition: { role?: string; provider?: string; model?: string; instructions?: string } };
+type Agent = { id: string; name: string; status: string; version?: number; definition: { role?: string; provider?: string; model?: string; instructions?: string; category?: string } };
 type Run = { id: string; status: string; created_at: string; version: number; usage?: { provider?: string }; result?: { answer?: string; error?: string } };
 const providers = [
   { value: "ollama", label: "Ollama · Qwen 3.5 9B", model: "qwen3.5:9b" },
-  { value: "openai", label: "OpenAI", model: "gpt-6-astra" },
-  { value: "anthropic", label: "Claude", model: "claude-sonnet-5-5" },
-  { value: "gemini", label: "Google Gemini", model: "gemini-3.8-flash" }
+  { value: "openai", label: "OpenAI", model: "gpt-6.2-astra" },
+  { value: "anthropic", label: "Claude", model: "claude-sonnet-5" },
+  { value: "gemini", label: "Google Gemini", model: "gemini-3.8-flash" },
+  { value: "openrouter", label: "OpenRouter", model: "openrouter/auto" },
+  { value: "deepseek", label: "DeepSeek", model: "deepseek-chat" },
+  { value: "mistral", label: "Mistral", model: "mistral-large-latest" },
+  { value: "groq", label: "Groq", model: "llama-3.3-70b-versatile" }
+];
+
+const sections = [
+  "Обзор", "Telegram Workspace", "Donor Manager", "AI Автопостинг", "Модерация",
+  "Промпты", "Воронки", "Рассылки", "Кампании", "CRM", "Автоответы", "Трафик",
+  "TIKTOK Workspace", "INSTAGRAM Workspace", "YOUTUBE Workspace",
+  "FACEBOOK Workspace", "PINTEREST Workspace", "GMAIL Workspace",
+  "AI", "Инструменты", "Интеграции"
 ];
 
 export default function AgentStudio() {
@@ -26,6 +38,7 @@ export default function AgentStudio() {
   const [provider, setProvider] = useState("ollama");
   const [model, setModel] = useState("qwen3.5:9b");
   const [instructions, setInstructions] = useState("");
+  const [category, setCategory] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
@@ -60,6 +73,7 @@ export default function AgentStudio() {
     setProvider(a?.definition.provider || "ollama");
     setModel(a?.definition.model || "qwen3.5:9b");
     setInstructions(a?.definition.instructions || "");
+    setCategory(a?.definition.category || "");
     setTask("Составь краткий план работы на основе своей роли.");
     setResult("");
     setRuns([]);
@@ -77,7 +91,7 @@ export default function AgentStudio() {
       const r = await fetch(selected ? "/api/agents/" + selected.id : "/api/agents", {
         method: selected ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, definition: { role, provider, model, instructions } })
+        body: JSON.stringify({ name, definition: { role, provider, model, instructions, category } })
       });
       const d = await r.json();
       if (!r.ok) throw Error(d.error);
@@ -116,11 +130,18 @@ export default function AgentStudio() {
       const bootResponse = await fetch("/api/bootstrap", { method: "POST" });
       const boot = await bootResponse.json();
       if (!bootResponse.ok || !boot.organizationId) throw Error(boot.error || "Не найдено рабочее пространство.");
+      let appContext = "";
+      try {
+        const ctxResponse = await fetch("/api/ai/context?organizationId=" + encodeURIComponent(boot.organizationId), { cache: "no-store" });
+        if (ctxResponse.ok) { const ctx = await ctxResponse.json(); if (typeof ctx.text === "string") appContext = ctx.text; }
+      } catch { /* контекст необязателен */ }
       const r = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: def.provider, model: def.model, organizationId: boot.organizationId,
-          systemPrompt: "Роль: " + def.role + String.fromCharCode(10) + def.instructions,
+          systemPrompt: "Ты AI-агент приложения «AI Seller Ecosystem», закреплённый за разделом: " + (def.category || "все разделы") + "."
+            + String.fromCharCode(10) + "Роль: " + def.role + String.fromCharCode(10) + def.instructions
+            + (appContext ? String.fromCharCode(10) + String.fromCharCode(10) + "Контекст рабочего пространства:" + String.fromCharCode(10) + appContext : ""),
           messages: [{ role: "user", content: task.trim() }]
         })
       });
@@ -152,7 +173,7 @@ export default function AgentStudio() {
     {loading ? <p>Загрузка…</p> : agents.length === 0 ? <div className="activity-empty"><Bot/>Пока нет агентов. Создайте первого.</div> :
       <div className="agent-grid">{agents.map(a => <article className="agent-card" key={a.id}>
         <div className="agent-icon"><Bot/></div><div className="agent-title"><b>{a.name}</b><span className="pill muted">{a.status === "active" ? "Активен" : "Черновик"}</span></div>
-        <p>{a.definition.role || "Роль не задана"}</p><div className="card-foot"><span>v{a.version || 1} · {a.definition.provider} · {a.definition.model}</span><button className="text-button" onClick={() => edit(a)}>Настроить</button><button className="text-button" onClick={() => void remove(a)} aria-label="Удалить"><Trash2 size={14}/></button></div>
+        <p>{a.definition.role || "Роль не задана"}</p><div className="card-foot"><span>v{a.version || 1} · {a.definition.provider} · {a.definition.model}{a.definition.category ? " · " + a.definition.category : ""}</span><button className="text-button" onClick={() => edit(a)}>Настроить</button><button className="text-button" onClick={() => void remove(a)} aria-label="Удалить"><Trash2 size={14}/></button></div>
       </article>)}</div>}
     {modalOpen && <div className="modal-backdrop"><div className="modal agent-modal" role="dialog" aria-modal="true">
       <div className="modal-head"><h3>{selected ? "Настройка агента" : "Новый AI-агент"}</h3><button onClick={() => setModalOpen(false)} aria-label="Закрыть"><X size={18}/></button></div>
@@ -160,6 +181,7 @@ export default function AgentStudio() {
       <label>Роль<input value={role} maxLength={160} onChange={e => setRole(e.target.value)}/></label>
       <label>Провайдер<select value={provider} onChange={e => { const p = providers.find(x => x.value === e.target.value)!; setProvider(p.value); setModel(p.model); }}>{providers.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}</select></label>
       <label>Модель API<input value={model} maxLength={100} onChange={e => setModel(e.target.value)} /><small>Модель передаётся в AI Gateway. Доступность зависит от ключа и тарифа провайдера.</small></label>
+      <label>Раздел (чат, за которым закреплён агент)<select value={category} onChange={e => setCategory(e.target.value)}><option value="">Все разделы</option>{sections.map(sec => <option key={sec} value={sec}>{sec}</option>)}</select></label>
       <label>Системная инструкция<textarea rows={5} maxLength={12000} value={instructions} onChange={e => setInstructions(e.target.value)}/></label>
       <button className="primary full" disabled={saving} onClick={() => void save()}><Save size={15}/>{saving ? "Сохранение…" : "Сохранить конфигурацию"}</button>
       {selected && <div className="agent-run-area">

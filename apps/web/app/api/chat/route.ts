@@ -1,19 +1,19 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { decryptIntegrationSecret } from "@/lib/integrations/crypto";
+import {
+  chatProviderOrder,
+  defaultModels,
+  isOpenAiCompatible,
+  openAiCompatibleEndpoints,
+  parseOpenAiCompatibleAnswer,
+  type ChatProvider,
+} from "@/lib/ai/generate";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type ChatProvider = "ollama" | "openai" | "anthropic" | "gemini";
 type ChatMessage = { role: "user" | "assistant"; content: string };
-
-const models: Record<ChatProvider, string> = {
-  ollama: process.env.OLLAMA_MODEL || "qwen3.5:9b",
-  openai: "gpt-6-astra",
-  anthropic: "claude-sonnet-5-5",
-  gemini: "gemini-3.8-flash",
-};
 
 function extractProviderError(payload: unknown): string | null {
   if (!payload || typeof payload !== "object") return null;
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
 
   const provider = body.provider as ChatProvider;
   const organizationId = typeof body.organizationId === "string" ? body.organizationId : "";
-  if (!["ollama", "openai", "anthropic", "gemini"].includes(provider)) {
+  if (!chatProviderOrder.includes(provider)) {
     return NextResponse.json({ error: "Выбранный AI-провайдер не поддерживается." }, { status: 400 });
   }
   const systemPrompt = typeof body.systemPrompt === "string" ? body.systemPrompt.slice(0, 12000) : "";
@@ -91,7 +91,7 @@ export async function POST(request: Request) {
   const requestedModel = typeof body.model === "string" && /^[a-zA-Z0-9._:-]{1,100}$/.test(body.model)
     ? body.model
     : "";
-  const model = requestedModel || models[provider];
+  const model = requestedModel || defaultModels[provider];
   let endpoint: string;
   let headers: Record<string, string>;
   let payload: Record<string, unknown>;
@@ -114,12 +114,21 @@ export async function POST(request: Request) {
     };
   } else if (provider === "anthropic") {
     endpoint = "https://api.anthropic.com/v1/messages";
-    headers = { "x-api-key": secret, "anthropic-version": "2026-10-21" };
+    headers = { "x-api-key": secret, "anthropic-version": "2023-06-01" };
     payload = {
       model,
       max_tokens: 1600,
       ...(systemPrompt ? { system: systemPrompt } : {}),
       messages: safeMessages.map(({ role, content }) => ({ role, content })),
+    };
+  } else if (isOpenAiCompatible(provider)) {
+    endpoint = openAiCompatibleEndpoints[provider];
+    headers = { Authorization: `Bearer ${secret}` };
+    payload = {
+      model,
+      max_tokens: 1600,
+      messages: [...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []), ...safeMessages],
+      stream: false,
     };
   } else {
     endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
@@ -181,6 +190,8 @@ export async function POST(request: Request) {
       if (Array.isArray(content)) answer = content.flatMap((part) =>
         part && typeof part === "object" && (part as Record<string, unknown>).type === "text" &&
         typeof (part as Record<string, unknown>).text === "string" ? [(part as Record<string, string>).text] : []).join("\n");
+    } else if (isOpenAiCompatible(provider)) {
+      answer = parseOpenAiCompatibleAnswer(result);
     } else {
       const candidates = result.candidates;
       if (Array.isArray(candidates) && candidates[0] && typeof candidates[0] === "object") {
