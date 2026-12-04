@@ -51,10 +51,35 @@ jobs:
       - name: Apply PostgreSQL migrations
         working-directory: .
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y postgresql-client
-          for migration in infra/postgres/migrations/*.sql; do
-            psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+
+          # Production runs on Supabase, so migrations rely on the auth schema,
+          # auth.uid() and the anon/authenticated/service_role roles. A plain
+          # postgres:16 container has none of them; create the equivalents first.
+          psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -q \
+            -f infra/postgres/ci-supabase-compat.sql
+
+          # 007 is a baseline capture of the production schema: it creates
+          # autoposting_flows/autoposting_donors/telegram_channels, which 003-006
+          # reference. It is idempotent, so it is safe to apply before them.
+          for migration in \
+            000_runtime_role 001_initial 002_identity_rls 007_baseline_autoposting; do
+            echo "==> $migration"
+            psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -q \
+              -f "infra/postgres/migrations/$migration.sql"
+          done
+
+          # Everything else, in filename order. New migrations are picked up
+          # automatically.
+          for file in infra/postgres/migrations/*.sql; do
+            name="$(basename "$file" .sql)"
+            case "$name" in
+              000_runtime_role|001_initial|002_identity_rls|007_baseline_autoposting) continue ;;
+            esac
+            echo "==> $name"
+            psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$file"
           done
       - run: ruff check .
       - run: pytest -q

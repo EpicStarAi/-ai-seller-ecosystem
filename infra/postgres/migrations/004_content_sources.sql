@@ -64,8 +64,22 @@ grant select, insert, update, delete on public.content_source_items to authentic
 
 -- Composite tenant keys prevent a row in one organization from referencing
 -- another organization's flow or source, even through direct Data API writes.
-alter table public.autoposting_flows
-  add constraint autoposting_flows_id_org_unique unique (id, organization_id);
+-- Guarded: on a fresh database the flows table may already carry this
+-- constraint from the 007 baseline capture, and migrations must be re-runnable.
+do $flowkey$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'autoposting_flows_id_org_unique'
+      and conrelid = 'public.autoposting_flows'::regclass
+  ) then
+    alter table public.autoposting_flows
+      add constraint autoposting_flows_id_org_unique unique (id, organization_id);
+  end if;
+end
+$flowkey$;
+
 
 alter table public.content_sources
   add constraint content_sources_id_org_unique unique (id, organization_id);
