@@ -73,7 +73,7 @@ export default function TelegramIntakePanel() {
   }
 
   return <section className="panel">
-    <div className="panel-head"><div><h2>Telegram Content Intake</h2><p>Ручная передача публикации в защищённую очередь материалов. Автоматический сбор из Telegram не включён.</p></div><span className="pill warning">Review required</span></div>
+    <div className="panel-head"><div><h2>Telegram Content Intake</h2><p>Новые публикации подключённых каналов-доноров собираются автоматически и попадают в очередь на проверку. Вручную можно добавить конкретную публикацию по ссылке.</p></div><span className="pill warning">Review required</span></div>
     {error && <div className="integration-alert error"><AlertCircle size={16}/><span>{error}</span></div>}
     {notice && <div className="integration-alert success"><CheckCircle2 size={16}/><span>{notice}</span></div>}
     {!flows.length ? <div className="activity-empty">Нет Telegram-потоков. Создайте поток в AI Автопостинг.</div> : <>
