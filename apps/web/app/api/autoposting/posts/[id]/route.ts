@@ -280,14 +280,18 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             batchBytes += nextBytes;
           }
           if (batch.length) batches.push(batch);
+          // The album caption belongs to the first item of the first batch only.
+          let albumCaption = step.caption ? draftText.slice(0, MEDIA_CAPTION_LIMIT) : "";
           for (const batchItems of batches) {
             if (batchItems.length === 1) {
               const item = batchItems[0];
               const file = readMediaFile(item.relpath);
               if (!file) throw new Error(`Не удалось прочитать медиафайл: ${item.relpath}`);
               const field = item.kind === "video" ? "video" : "photo";
+              const payload: Record<string, unknown> = { chat_id: channel.chat_id };
+              if (albumCaption) { payload.caption = albumCaption; albumCaption = ""; }
               const result = await sendTelegram(token, item.kind === "video" ? "sendVideo" : "sendPhoto",
-                { chat_id: channel.chat_id }, [{ field, filename: item.relpath.split("/").pop() || field, bytes: file.bytes, mime: item.mime }]);
+                payload, [{ field, filename: item.relpath.split("/").pop() || field, bytes: file.bytes, mime: item.mime }]);
               if (!messageId) messageId = firstMessageId(result);
               continue;
             }
@@ -298,7 +302,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
               if (!file) throw new Error(`Не удалось прочитать медиафайл: ${item.relpath}`);
               const field = `file${i}`;
               files.push({ field, filename: item.relpath.split("/").pop() || `${field}`, bytes: file.bytes, mime: item.mime });
-              group.push({ type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` });
+              const entry: Record<string, unknown> = { type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` };
+              if (i === 0 && albumCaption) { entry.caption = albumCaption; albumCaption = ""; }
+              group.push(entry);
             }
             const result = await sendTelegram(token, "sendMediaGroup", { chat_id: channel.chat_id, media: group }, files);
             if (!messageId) messageId = firstMessageId(result);

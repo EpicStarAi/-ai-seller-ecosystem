@@ -489,8 +489,9 @@ async function dryRunPublish() {
       ? [{ method, caption: true, buttons: Boolean(reply_markup), count: 1 }]
       : [{ method, caption: false, buttons: false, count: 1 }].concat(text || reply_markup ? [{ method: "sendMessage", caption: false, buttons: Boolean(reply_markup), count: 0 }] : []);
   } else if (items.length > 1) {
-    steps = [{ method: "sendMediaGroup", caption: false, buttons: false, count: items.length }];
-    if (text || reply_markup) steps.push({ method: "sendMessage", caption: false, buttons: Boolean(reply_markup), count: 0 });
+    const captionFits = text.length > 0 && text.length <= 1024 && !reply_markup;
+    steps = [{ method: "sendMediaGroup", caption: captionFits, buttons: false, count: items.length }];
+    if (!captionFits && (text || reply_markup)) steps.push({ method: "sendMessage", caption: false, buttons: Boolean(reply_markup), count: 0 });
   } else {
     steps = [{ method: "sendMessage", caption: false, buttons: Boolean(reply_markup), count: 0 }];
   }
@@ -672,8 +673,11 @@ async function publishDue() {
         if (text || reply_markup) steps.push({ method: "sendMessage", caption: false, buttons: Boolean(reply_markup) });
       }
     } else if (items.length > 1) {
-      steps.push({ method: "sendMediaGroup", caption: false, buttons: false });
-      if (text || reply_markup) steps.push({ method: "sendMessage", caption: false, buttons: Boolean(reply_markup) });
+      // Album caption rides on the first media item; reply_markup cannot, so
+      // post buttons keep the album + separate text message layout.
+      const captionFits = text.length > 0 && text.length <= 1024 && !reply_markup;
+      steps.push({ method: "sendMediaGroup", caption: captionFits, buttons: false });
+      if (!captionFits && (text || reply_markup)) steps.push({ method: "sendMessage", caption: false, buttons: Boolean(reply_markup) });
     } else {
       steps.push({ method: "sendMessage", caption: false, buttons: Boolean(reply_markup) });
     }
@@ -708,14 +712,18 @@ async function publishDue() {
             batchBytes += nextBytes;
           }
           if (batch.length) batches.push(batch);
+          // The album caption belongs to the first item of the first batch only.
+          let albumCaption = step.caption ? text.slice(0, 1024) : "";
           for (const batchItems of batches) {
             if (batchItems.length === 1) {
               const item = batchItems[0];
               const file = readStoredMedia(item.relpath);
               if (!file) throw new Error(`media file missing: ${item.relpath}`);
               const field = item.kind === "video" ? "video" : "photo";
+              const payload = { chat_id: channel.chat_id };
+              if (albumCaption) { payload.caption = albumCaption; albumCaption = ""; }
               const result = await sendTelegram(token, item.kind === "video" ? "sendVideo" : "sendPhoto",
-                { chat_id: channel.chat_id }, [{ field, filename: file.filename, bytes: file.bytes, mime: item.mime || "application/octet-stream" }]);
+                payload, [{ field, filename: file.filename, bytes: file.bytes, mime: item.mime || "application/octet-stream" }]);
               if (!messageId) messageId = firstMessageId(result);
               continue;
             }
@@ -726,7 +734,9 @@ async function publishDue() {
               if (!file) throw new Error(`media file missing: ${item.relpath}`);
               const field = `file${i}`;
               files.push({ field, filename: file.filename, bytes: file.bytes, mime: item.mime || "application/octet-stream" });
-              group.push({ type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` });
+              const entry = { type: item.kind === "video" ? "video" : "photo", media: `attach://${field}` };
+              if (i === 0 && albumCaption) { entry.caption = albumCaption; albumCaption = ""; }
+              group.push(entry);
             }
             const result = await sendTelegram(token, "sendMediaGroup", { chat_id: channel.chat_id, media: group }, files);
             if (!messageId) messageId = firstMessageId(result);

@@ -59,8 +59,13 @@ export function planPublish(text: string, media: PostMedia, hasButtons: boolean)
     return steps;
   }
   if (items.length > 1) {
-    steps.push({ method: "sendMediaGroup", caption: false, buttons: false, count: items.length });
-    if (text || hasButtons) steps.push({ method: "sendMessage", caption: false, buttons: hasButtons, count: 0 });
+    // Telegram albums carry their caption on the first media item, so the text
+    // arrives attached to the album instead of as a second chat message.
+    // reply_markup cannot be attached to a media group, so inline buttons keep
+    // the old album + separate text message layout.
+    const captionFits = text.length > 0 && text.length <= MEDIA_CAPTION_LIMIT && !hasButtons;
+    steps.push({ method: "sendMediaGroup", caption: captionFits, buttons: false, count: items.length });
+    if (!captionFits && (text || hasButtons)) steps.push({ method: "sendMessage", caption: false, buttons: hasButtons, count: 0 });
     return steps;
   }
   steps.push({ method: "sendMessage", caption: false, buttons: hasButtons, count: 0 });
