@@ -5,7 +5,9 @@ import json
 import logging
 import os
 import random
+import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -51,6 +53,9 @@ SESSION=os.environ.get("TELEGRAM_SESSION","/var/lib/ai-seller-telegram-listener/
 POLL=int(os.environ.get("POLL_INTERVAL_SECONDS","60"))
 CACHE_PATH=Path(os.environ.get("TG_ENTITY_CACHE","/var/lib/ai-seller-telegram-listener/entity-cache.json"))
 DONOR_REFRESH_SECONDS=max(60, int(os.environ.get("DONOR_REFRESH_SECONDS", "300")))
+POLL_SECONDS=max(30, int(os.environ.get("DONOR_POLL_SECONDS", "90")))
+POLL_BATCH=max(1, min(50, int(os.environ.get("DONOR_POLL_BATCH", "10"))))
+POLL_STATE=Path(os.environ.get("TG_POLL_STATE","/var/lib/ai-seller-telegram-listener/poll-state.json"))
 MEDIA_ROOT=Path(os.environ.get("TG_MEDIA_ROOT","/var/lib/ai-seller-telegram-listener/media"))
 MAX_PHOTO_BYTES=10*1024*1024
 MAX_VIDEO_BYTES=50*1024*1024
@@ -332,6 +337,25 @@ def _save_entity_cache(entities):
     os.replace(tmp,CACHE_PATH)
     os.chmod(CACHE_PATH,0o600)
 
+def _load_poll_state():
+    try:
+        data=json.loads(POLL_STATE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        log.warning("Ignoring unreadable donor poll state")
+        return {}
+    donors=data.get("donors") if isinstance(data,dict) and data.get("version")==1 else None
+    return {str(k):int(v) for k,v in donors.items() if str(v).lstrip("-").isdigit()} if isinstance(donors,dict) else {}
+
+def _save_poll_state(donors):
+    tmp=POLL_STATE.with_name(POLL_STATE.name+".tmp")
+    payload=json.dumps({"version":1,"donors":donors},ensure_ascii=False,separators=(",",":"))
+    tmp.write_text(payload,encoding="utf-8")
+    os.chmod(tmp,0o600)
+    os.replace(tmp,POLL_STATE)
+    os.chmod(POLL_STATE,0o600)
+
 def _cache_entry_matches(entry,row):
     if not isinstance(entry,dict) or entry.get("peer_id") is None:
         return False
@@ -361,8 +385,14 @@ async def run_listener():
     log.info("Telegram user client connected: user_id=%s",me.id)
     log.info("Donor RPC refresh interval=%ss (POLL_INTERVAL_SECONDS=%s)",DONOR_REFRESH_SECONDS,POLL)
 
+    # Shared liveness state for the connection watchdog: the polling loop is the real
+    # proof that Telegram answers, so a stuck connection shows up as "no successful poll".
+    poll_health={"last_ok":time.monotonic(),"failures":0}
     donor_by_peer={}
+    donor_by_id={}
+    entity_by_donor={}
     cached_entities=_load_entity_cache()
+    poll_state=_load_poll_state()
     unresolvable={}
     new_message_event=events.NewMessage(chats=set(),incoming=True)
     album_event=events.Album(chats=set())
@@ -402,10 +432,11 @@ async def run_listener():
         return None
 
     async def refresh_donors():
-        nonlocal donor_by_peer,cached_entities
+        nonlocal donor_by_peer,cached_entities,donor_by_id
         rows=await asyncio.to_thread(list_donors)
         next_map={}
         next_cache={}
+        next_rows={}
         for row in rows:
             donor_id=str(row["id"])
             ident=_donor_identity(row)
@@ -420,6 +451,7 @@ async def run_listener():
             if _cache_entry_matches(entry,row):
                 next_map[int(entry["peer_id"])]=row
                 next_cache[donor_id]=entry
+                next_rows[donor_id]=row
                 continue
             try:
                 entity=await _resolve_entity(donor_id,ident["username"],ident["chat_id"])
@@ -430,11 +462,14 @@ async def run_listener():
                 entry=_entity_to_cache(row,entity)
                 next_map[int(entry["peer_id"])]=row
                 next_cache[donor_id]=entry
+                next_rows[donor_id]=row
+                entity_by_donor[donor_id]=(ident_key,entity)
             except FloodWaitError as exc:
                 await _sleep_flood(exc,f"resolve donor={donor_id}")
                 if _cache_entry_matches(entry,row):
                     next_map[int(entry["peer_id"])]=row
                     next_cache[donor_id]=entry
+                    next_rows[donor_id]=row
             except DONOR_SKIP_ERRORS as exc:
                 log.warning("Skipping donor %s (%s): %s",donor_id,ident["chat_id"],type(exc).__name__)
                 unresolvable[donor_id]=ident_key
@@ -442,6 +477,9 @@ async def run_listener():
                 log.warning("Cannot resolve donor %s (%s): %s",donor_id,ident["chat_id"],str(exc)[:300])
         donor_by_peer=next_map
         cached_entities=next_cache
+        donor_by_id=next_rows
+        for stale_id in [d for d in entity_by_donor if d not in next_rows]:
+            entity_by_donor.pop(stale_id,None)
         _sync_watched()
         try:
             _save_entity_cache(cached_entities)
@@ -454,6 +492,15 @@ async def run_listener():
     async def _ingest_messages(donor, messages):
         first=messages[0]
         body="\n\n".join((m.message or "").strip() for m in messages if (m.message or "").strip())
+        if not body:
+            # Media-only posts share one placeholder body, and content items are deduped by
+            # (donor_id, content_hash), so the source link keeps each message distinct.
+            username=(donor.get("username") or "").lstrip("@")
+            if username:
+                link=f"https://t.me/{username}/{first.id}"
+            else:
+                link=f"https://t.me/c/{re.sub(r'^-100','',str(donor['chat_id']))}/{first.id}"
+            body=f"[Медиа без текста] {link}"
         media=await collect_message_media(client,donor["id"],str(first.id),messages)
         result=await asyncio.to_thread(rpc,"ingest_telegram_listener_post",{
             "p_secret":SHARED_SECRET,
@@ -509,6 +556,188 @@ async def run_listener():
             await _sleep_flood(exc,"album handler")
         except Exception:
             log.exception("Failed to handle incoming album")
+
+    async def catch_up_donor(donor_id,donor):
+        ident=_donor_identity(donor)
+        ident_key=(ident["username"],ident["chat_id"])
+        stored=entity_by_donor.get(donor_id)
+        if stored is not None and stored[0]==ident_key:
+            entity=stored[1]
+        else:
+            # Re-resolve when the donor is new or its username/chat_id changed in the registry.
+            entity=await _retry_flood(
+                f"resolve donor={donor_id} for catch-up",
+                lambda: client.get_entity(_donor_username(donor) or int(donor["chat_id"])),
+            )
+            if entity is None:
+                return
+            entity_by_donor[donor_id]=(ident_key,entity)
+        last=poll_state.get(donor_id)
+        if last is None:
+            messages=await _retry_flood(
+                f"poll donor={donor_id}",
+                lambda: client.get_messages(entity,limit=POLL_BATCH),
+            )
+            posts=[m for m in (messages or []) if getattr(m,"post",False)]
+            if not posts:
+                return
+            posts.sort(key=lambda m:m.id)
+            # First sight of this donor: ingest only the newest post, then start tracking.
+            # The pointer advances even if this ingest fails, otherwise one bad post would
+            # wedge the donor on the same baseline forever and hide all later posts.
+            try:
+                await _ingest_messages(donor,[posts[-1]])
+            except Exception:
+                log.exception("Catch-up baseline ingest failed donor=%s message=%s",donor_id,posts[-1].id)
+            poll_state[donor_id]=posts[-1].id
+            _save_poll_state(poll_state)
+            log.info("Catch-up baseline donor=%s message=%s",donor_id,posts[-1].id)
+            return
+        async def _fetch_new():
+            return [m async for m in client.iter_messages(entity,min_id=last,reverse=True,limit=POLL_BATCH) if getattr(m,"post",False)]
+        fresh=await _retry_flood(f"poll new donor={donor_id}",_fetch_new)
+        if not fresh:
+            return
+        groups={}
+        order=[]
+        for m in fresh:
+            gid=getattr(m,"grouped_id",None)
+            key=str(gid) if gid else f"single:{m.id}"
+            if key not in groups:
+                groups[key]=[]
+                order.append(key)
+            groups[key].append(m)
+        for key in order:
+            batch=groups[key]
+            try:
+                await _ingest_messages(donor,batch)
+            except Exception:
+                log.exception("Catch-up ingest failed donor=%s message=%s",donor_id,batch[0].id)
+                return
+            poll_state[donor_id]=max(m.id for m in batch)
+            _save_poll_state(poll_state)
+
+    async def catch_up_loop():
+        while True:
+            try:
+                for donor_id,donor in list(donor_by_id.items()):
+                    try:
+                        await catch_up_donor(donor_id,donor)
+                        poll_health["last_ok"]=time.monotonic()
+                        poll_health["failures"]=0
+                    except FloodWaitError as exc:
+                        poll_health["last_ok"]=time.monotonic()
+                        poll_health["failures"]=0
+                        await _sleep_flood(exc,f"catch-up donor={donor_id}")
+                    except Exception:
+                        poll_health["failures"]+=1
+                        log.exception("Catch-up failed for donor=%s",donor_id)
+            except Exception:
+                poll_health["failures"]+=1
+                log.exception("Catch-up loop failed; retrying")
+            await asyncio.sleep(POLL_SECONDS+random.uniform(0,10))
+
+    async def catch_up_supervisor():
+        # A crashed poller would silently stop catch-up until the service restarts.
+        while True:
+            try:
+                await catch_up_loop()
+            except asyncio.CancelledError:
+                raise
+            except BaseException:
+                log.exception("Catch-up loop crashed; restarting in 15s")
+                await asyncio.sleep(15)
+
+    poll_task=asyncio.create_task(catch_up_supervisor())
+
+    def _poll_task_done(task):
+        if not task.cancelled() and task.exception() is not None:
+            log.error("Catch-up supervisor stopped: %r",task.exception())
+    poll_task.add_done_callback(_poll_task_done)
+
+    async def _force_reconnect():
+        try:
+            # Reset any half-finished internal reconnect before connecting again, otherwise
+            # two connection attempts can fight over the same session.
+            await client.disconnect()
+        except Exception:
+            log.debug("disconnect before reconnect failed",exc_info=True)
+        try:
+            await client.connect()
+        except Exception as exc:
+            log.warning("Telegram reconnect failed (%s: %s)",type(exc).__name__,str(exc)[:200])
+            return False
+        if not client.is_connected():
+            log.warning("Telegram reconnect did not establish a connection")
+            return False
+        try:
+            authorized=await client.is_user_authorized()
+        except Exception as exc:
+            log.warning("Authorization check after reconnect failed: %s",type(exc).__name__)
+            return False
+        if not authorized:
+            log.error("Telegram session is not authorized after reconnect; run: listener.py auth-qr")
+            return False
+        return True
+
+    async def connection_watchdog():
+        # Telethon's own reconnect can give up (network drop, DC restart, long outage). The
+        # process then stays alive while every request fails, so systemd never restarts it
+        # and donor posts silently stop arriving. Prove the link works and repair it in place.
+        backoff=5
+        lost_at=None
+        # Polling every ~60-90s and a 5 minute silence with repeated failures means the link
+        # is dead even if the socket still looks open (that was the original stuck state).
+        stall_failures=3
+        stall_seconds=300
+        while True:
+            try:
+                stalled=(
+                    time.monotonic()-poll_health["last_ok"]>stall_seconds
+                    and poll_health["failures"]>=stall_failures
+                )
+                if client.is_connected() and not stalled:
+                    if lost_at is not None:
+                        log.info("Telegram connection is healthy again after %.0fs",time.monotonic()-lost_at)
+                        lost_at=None
+                    backoff=5
+                    await asyncio.sleep(30)
+                    continue
+                if stalled and client.is_connected():
+                    log.warning(
+                        "Telegram polling stalled for %.0fs (%d failed polls); forcing a clean reconnect",
+                        time.monotonic()-poll_health["last_ok"],poll_health["failures"],
+                    )
+                if lost_at is None:
+                    lost_at=time.monotonic()
+                    log.warning("Telegram connection lost; reconnecting")
+                if await _force_reconnect():
+                    log.info("Telegram reconnected; resuming donor polling")
+                    lost_at=None
+                    backoff=5
+                    poll_health["last_ok"]=time.monotonic()
+                    poll_health["failures"]=0
+                    try:
+                        await refresh_donors()
+                    except Exception:
+                        log.exception("Donor refresh after reconnect failed; keeping last working registry")
+                else:
+                    log.warning("Telegram reconnect unsuccessful; next attempt in %ss",backoff)
+                    await asyncio.sleep(backoff)
+                    backoff=min(backoff*2,300)
+                    continue
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Connection watchdog error; retrying in 15s")
+            await asyncio.sleep(30)
+
+    watchdog_task=asyncio.create_task(connection_watchdog())
+
+    def _watchdog_done(task):
+        if not task.cancelled() and task.exception() is not None:
+            log.error("Connection watchdog stopped: %r",task.exception())
+    watchdog_task.add_done_callback(_watchdog_done)
 
     while True:
         await asyncio.sleep(DONOR_REFRESH_SECONDS+random.uniform(0,20))
