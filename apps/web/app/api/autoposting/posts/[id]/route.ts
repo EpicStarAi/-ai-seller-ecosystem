@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { decryptIntegrationSecret } from "@/lib/integrations/crypto";
-import { channelSignature, ensureChannelSignature, generateText, hostedChatProviders, rewriteSystemPrompt, type ChatProvider } from "@/lib/ai/generate";
+import { channelSignature, chatProviderOrder, ensureChannelSignature, generateText, hostedChatProviders, rewriteSystemPrompt, type ChatProvider } from "@/lib/ai/generate";
 import { buildPostReplyMarkup } from "@/lib/telegram/post-buttons";
 import { MEDIA_CAPTION_LIMIT, parsePostMedia, planPublish } from "@/lib/autoposting/media";
 import { readMediaFile } from "@/lib/autoposting/media-server";
@@ -43,16 +43,37 @@ async function resolveSecret(supabase: Awaited<ReturnType<typeof createClient>>,
   return decryptIntegrationSecret(secret.nonce, secret.ciphertext, organizationId, kind);
 }
 
-async function resolveProvider(supabase: Awaited<ReturnType<typeof createClient>>, organizationId: string) {
-  for (const kind of hostedChatProviders as readonly ChatProvider[]) {
+async function resolveProviders(supabase: Awaited<ReturnType<typeof createClient>>, organizationId: string) {
+  const providers: { provider: ChatProvider; secret?: string }[] = [];
+  for (const kind of chatProviderOrder) {
+    if (!(hostedChatProviders as readonly string[]).includes(kind)) {
+      providers.push({ provider: kind });
+      continue;
+    }
     try {
       const secret = await resolveSecret(supabase, organizationId, kind);
-      if (secret) return { provider: kind, secret };
+      if (secret) providers.push({ provider: kind, secret });
     } catch {
       continue;
     }
   }
-  return { provider: "ollama" as const, secret: undefined };
+  return providers;
+}
+
+async function generateWithFallback(
+  providers: { provider: ChatProvider; secret?: string }[],
+  systemPrompt: string,
+  userText: string,
+) {
+  let lastError: unknown = new Error("Провайдеры недоступны.");
+  for (const candidate of providers) {
+    try {
+      return await generateText({ provider: candidate.provider, secret: candidate.secret, systemPrompt, userText });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Провайдеры недоступны.");
 }
 
 async function sendTelegram(token: string, method: string, payload: Record<string, unknown>, files?: { field: string; filename: string; bytes: Buffer; mime: string }[]) {
@@ -150,13 +171,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             .eq("id", flow.channel_id).eq("organization_id", ctx.organizationId).maybeSingle()
         : { data: null };
       const signature = channelSignature(channel);
-      const provider = await resolveProvider(ctx.supabase, ctx.organizationId);
-      const generated = await generateText({
-        provider: provider.provider,
-        secret: provider.secret,
-        systemPrompt: rewriteSystemPrompt(promptText, signature),
-        userText: post.original_text || "[Публикация без текста]",
-      });
+      const generated = await generateWithFallback(
+        await resolveProviders(ctx.supabase, ctx.organizationId),
+        rewriteSystemPrompt(promptText, signature),
+        post.original_text || "[Публикация без текста]",
+      );
       const draftText = ensureChannelSignature(generated.text, signature);
       let media = parsePostMedia(post.media);
       if (flow.generate_image) {
