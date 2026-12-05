@@ -86,6 +86,10 @@ export async function POST(request: Request) {
   if (!targetChannel?.integration_id) return NextResponse.json({ error: "У целевого канала не найден Telegram-бот." }, { status: 409 });
   let chatRef = chat;
   if (/^https?:\/\/t\.me\//i.test(chat)) chatRef = "@" + chat.replace(/^https?:\/\/t\.me\//i, "").split(/[/?#]/)[0];
+  // The Bot API only knows numeric ids of chats the bot itself is in. Donor
+  // posts are read by the user-account listener, so a numeric channel id that
+  // the bot cannot see is still worth keeping for it to resolve.
+  const numericChatId = /^-100\d{5,}$/.test(chatRef) ? chatRef : null;
   try {
     const token = await telegramToken(ctx.supabase, ctx.organizationId, targetChannel.integration_id);
     const me = await telegram(token, "getMe") as { id: number };
@@ -121,6 +125,23 @@ export async function POST(request: Request) {
     }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Не удалось проверить источник через Telegram Bot API.";
+    if (numericChatId && /chat not found/i.test(message)) {
+      const now = new Date().toISOString();
+      const row = {
+        organization_id: ctx.organizationId, flow_id: flowId, source_type: "telegram_channel",
+        chat_id: numericChatId, username: null, title: numericChatId,
+        access_status: "not_checked", bot_can_receive_posts: false, last_checked_at: null,
+        metadata: { checked_by: "unverified", bot_error: "chat_not_found" }, created_by: ctx.user.id, updated_at: now,
+      };
+      const { data, error: saveError } = await ctx.supabase.from("autoposting_donors")
+        .upsert(row, { onConflict: "organization_id,flow_id,chat_id" })
+        .select("id,flow_id,chat_id,username,title,access_status,bot_can_receive_posts,last_checked_at").single();
+      if (saveError) return NextResponse.json({ error: "Канал не удалось проверить ботом и сохранить как источник." }, { status: 500 });
+      return NextResponse.json({
+        donor: data,
+        message: "Источник сохранён. Бот целевого канала не видит этот канал, поэтому доступность проверит слушатель через ваш Telegram-аккаунт: если аккаунт не состоит в канале, публикации из него не придут.",
+      }, { status: 201 });
+    }
     return NextResponse.json({ error: message }, { status: 422 });
   }
 }
