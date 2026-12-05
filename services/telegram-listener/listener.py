@@ -56,6 +56,10 @@ DONOR_REFRESH_SECONDS=max(60, int(os.environ.get("DONOR_REFRESH_SECONDS", "300")
 POLL_SECONDS=max(30, int(os.environ.get("DONOR_POLL_SECONDS", "90")))
 POLL_BATCH=max(1, min(50, int(os.environ.get("DONOR_POLL_BATCH", "10"))))
 POLL_STATE=Path(os.environ.get("TG_POLL_STATE","/var/lib/ai-seller-telegram-listener/poll-state.json"))
+# Where connection alerts go. "me" means Saved Messages of the listener account itself;
+# it can also be a username or a numeric chat id.
+NOTIFY_CHAT=(os.environ.get("TELEGRAM_NOTIFY_CHAT","me") or "me").strip()
+NOTIFY_TZ=os.environ.get("TELEGRAM_NOTIFY_TZ","Europe/Kyiv").strip() or "Europe/Kyiv"
 MEDIA_ROOT=Path(os.environ.get("TG_MEDIA_ROOT","/var/lib/ai-seller-telegram-listener/media"))
 MAX_PHOTO_BYTES=10*1024*1024
 MAX_VIDEO_BYTES=50*1024*1024
@@ -76,6 +80,25 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)]
 )
 log=logging.getLogger("telegram-donor-listener")
+
+def _notify_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(NOTIFY_TZ))
+    except Exception:
+        return datetime.now()
+
+def _fmt_duration(seconds):
+    total=int(max(0,seconds))
+    hours,rem=divmod(total,3600)
+    minutes,secs=divmod(rem,60)
+    parts=[]
+    if hours:
+        parts.append(f"{hours} ч")
+    if minutes or hours:
+        parts.append(f"{minutes} мин")
+    parts.append(f"{secs} с")
+    return " ".join(parts)
 
 def rpc(name, payload):
     url=f"{SUPABASE_URL}/rest/v1/rpc/{name}"
@@ -385,9 +408,51 @@ async def run_listener():
     log.info("Telegram user client connected: user_id=%s",me.id)
     log.info("Donor RPC refresh interval=%ss (POLL_INTERVAL_SECONDS=%s)",DONOR_REFRESH_SECONDS,POLL)
 
+    # Owner alerts about connection drops. Nothing is lost while Telegram is down: an alert
+    # that cannot be sent now is queued and delivered as soon as the link is back.
+    pending_alerts=[]
+    try:
+        alert_target=int(NOTIFY_CHAT)
+    except ValueError:
+        alert_target=NOTIFY_CHAT
+    log.info("Connection alerts go to chat=%s, times in %s",NOTIFY_CHAT,NOTIFY_TZ)
+
+    async def send_alert(text):
+        # While an outage is open a send would only hang on a dead link, so queue it and let
+        # the recovery path deliver it first.
+        if client.is_connected() and not outage["active"]:
+            try:
+                await client.send_message(alert_target,text)
+                log.info("Telegram alert delivered")
+                return True
+            except Exception as exc:
+                log.warning(
+                    "Telegram alert not delivered now (%s: %s); queueing it",
+                    type(exc).__name__,str(exc)[:150],
+                )
+        pending_alerts.append(text)
+        del pending_alerts[:-20]
+        return False
+
+    async def flush_alerts():
+        if not pending_alerts or not client.is_connected():
+            return
+        for text in list(pending_alerts):
+            try:
+                await client.send_message(alert_target,text)
+            except Exception as exc:
+                log.warning("Queued Telegram alert still undeliverable (%s)",type(exc).__name__)
+                return
+            pending_alerts.remove(text)
+            log.info("Queued Telegram alert delivered")
+
     # Shared liveness state for the connection watchdog: the polling loop is the real
     # proof that Telegram answers, so a stuck connection shows up as "no successful poll".
     poll_health={"last_ok":time.monotonic(),"failures":0}
+    # A 5 minute silence with repeated failures means the link is dead even if the socket
+    # still looks open (that was the original stuck state).
+    STALL_SECONDS=300
+    STALL_FAILURES=3
     donor_by_peer={}
     donor_by_id={}
     entity_by_donor={}
@@ -680,27 +745,94 @@ async def run_listener():
             return False
         return True
 
+    # One shared outage record so the watchdog and the connection monitor never report the
+    # same drop twice: the first detector opens the outage, the first recovery closes it.
+    outage={"active":False,"started":None}
+
+    async def report_down(reason):
+        if outage["active"]:
+            return
+        outage["active"]=True
+        outage["started"]=time.monotonic()
+        log.warning("Telegram connection lost (%s); alerting owner",reason)
+        await send_alert(
+            f"⚠️ Слушатель: пропала связь с Telegram в {_notify_now():%d.%m %H:%M:%S} ({reason}). Переподключаюсь…"
+        )
+
+    async def report_up():
+        if not outage["active"]:
+            return
+        started=outage["started"] or time.monotonic()
+        duration=time.monotonic()-started
+        outage["active"]=False
+        outage["started"]=None
+        # Deliver the queued "connection lost" alert before the recovery one so the owner
+        # reads them in order after a long outage.
+        await flush_alerts()
+        log.info("Telegram connection restored after %.0fs; alerting owner",duration)
+        await send_alert(
+            f"✅ Слушатель: связь с Telegram восстановлена в {_notify_now():%d.%m %H:%M:%S}.\n"
+            f"Обрыв длился {_fmt_duration(duration)}."
+        )
+
+    async def connection_monitor():
+        # is_connected() only reflects the socket: a blocked or frozen link still looks open
+        # and Telethon reports nothing until some request finally fails. So send a real
+        # Telegram round-trip and treat a probe that stops answering as a lost connection.
+        # The probe is never cancelled (that poisoned Telethon's future state); a stuck one
+        # is simply abandoned and replaced once it resolves.
+        from telethon.tl import functions
+        probe={"task":None,"started":0.0}
+        probe_timeout=20
+        while True:
+            try:
+                if not client.is_connected():
+                    await report_down("соединение разорвано")
+                else:
+                    task=probe["task"]
+                    if task is None:
+                        probe["task"]=asyncio.create_task(
+                            client(functions.PingRequest(ping_id=random.randrange(1,1<<62)))
+                        )
+                        probe["started"]=time.monotonic()
+                    elif task.done():
+                        probe["task"]=None
+                        try:
+                            task.result()
+                        except Exception as exc:
+                            log.info("Telegram liveness probe failed: %s",type(exc).__name__)
+                            await report_down("Telegram не отвечает")
+                        else:
+                            if outage["active"]:
+                                await report_up()
+                    elif time.monotonic()-probe["started"]>probe_timeout:
+                        await report_down(
+                            f"Telegram не отвечает {int(time.monotonic()-probe['started'])} с"
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Connection monitor error; retrying in 5s")
+            await asyncio.sleep(5)
+
     async def connection_watchdog():
         # Telethon's own reconnect can give up (network drop, DC restart, long outage). The
         # process then stays alive while every request fails, so systemd never restarts it
         # and donor posts silently stop arriving. Prove the link works and repair it in place.
         backoff=5
         lost_at=None
-        # Polling every ~60-90s and a 5 minute silence with repeated failures means the link
-        # is dead even if the socket still looks open (that was the original stuck state).
-        stall_failures=3
-        stall_seconds=300
         while True:
             try:
                 stalled=(
-                    time.monotonic()-poll_health["last_ok"]>stall_seconds
-                    and poll_health["failures"]>=stall_failures
+                    time.monotonic()-poll_health["last_ok"]>STALL_SECONDS
+                    and poll_health["failures"]>=STALL_FAILURES
                 )
                 if client.is_connected() and not stalled:
                     if lost_at is not None:
                         log.info("Telegram connection is healthy again after %.0fs",time.monotonic()-lost_at)
                         lost_at=None
                     backoff=5
+                    await flush_alerts()
                     await asyncio.sleep(30)
                     continue
                 if stalled and client.is_connected():
@@ -711,8 +843,10 @@ async def run_listener():
                 if lost_at is None:
                     lost_at=time.monotonic()
                     log.warning("Telegram connection lost; reconnecting")
+                    await report_down("опросы доноров не проходят" if stalled else "соединение разорвано")
                 if await _force_reconnect():
                     log.info("Telegram reconnected; resuming donor polling")
+                    await report_up()
                     lost_at=None
                     backoff=5
                     poll_health["last_ok"]=time.monotonic()
@@ -738,6 +872,13 @@ async def run_listener():
         if not task.cancelled() and task.exception() is not None:
             log.error("Connection watchdog stopped: %r",task.exception())
     watchdog_task.add_done_callback(_watchdog_done)
+
+    monitor_task=asyncio.create_task(connection_monitor())
+
+    def _monitor_done(task):
+        if not task.cancelled() and task.exception() is not None:
+            log.error("Connection monitor stopped: %r",task.exception())
+    monitor_task.add_done_callback(_monitor_done)
 
     while True:
         await asyncio.sleep(DONOR_REFRESH_SECONDS+random.uniform(0,20))
