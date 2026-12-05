@@ -392,7 +392,7 @@ async function rewriteOnce() {
     if (processed >= 8) break;
     let flow = flowCache.get(item.flow_id);
     if (!flow) {
-      const rows = await sb(`autoposting_flows?id=eq.${item.flow_id}&select=id,organization_id,ai_prompt,prompt_id,source_type,channel_id,post_buttons,name,generate_image`);
+      const rows = await sb(`autoposting_flows?id=eq.${item.flow_id}&select=id,organization_id,ai_prompt,prompt_id,source_type,channel_id,post_buttons,name,generate_image,moderation_enabled`);
       flow = rows?.[0];
       if (flow) flowCache.set(item.flow_id, flow);
     }
@@ -400,7 +400,7 @@ async function rewriteOnce() {
     let autoApprove = donorCache.get(item.donor_id);
     if (autoApprove === undefined) {
       const donorRows = await sb(`autoposting_donors?id=eq.${item.donor_id}&select=id,metadata`);
-      autoApprove = donorRows?.[0]?.metadata?.auto_publish === true;
+      autoApprove = donorRows?.[0]?.metadata?.auto_publish === true || flow.moderation_enabled === false;
       donorCache.set(item.donor_id, autoApprove);
     }
     // A numeric donor title is a placeholder, not a headline: keep it out of the prompt.
@@ -632,9 +632,16 @@ async function publishDue() {
   let published = 0;
   for (const flow of flows) {
     if (flow.auto_publish_enabled !== true) continue;
-    const due = flow.auto_publish_mode === "slots"
+    const scheduledDue = flow.auto_publish_mode === "slots"
       ? Boolean(slotMatches(now, flow.auto_publish_slots, flow.auto_publish_last_at, flow.auto_publish_timezone || "Europe/Kyiv"))
       : isIntervalDue(now, flow.auto_publish_last_at, Number(flow.auto_publish_interval_minutes) || 5);
+    // A fresh draft must not wait for the next schedule slot: news is only useful
+    // while it is current. In interval mode any approved post is due at once and
+    // the per-channel gap below keeps the channel to at most one post a minute.
+    const pendingApproved = flow.auto_publish_mode === "slots"
+      ? []
+      : (await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.approved&select=id&limit=1`)) || [];
+    const due = flow.auto_publish_mode === "slots" ? scheduledDue : (scheduledDue || pendingApproved.length > 0);
     if (!due) continue;
     const inFlight = await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.publishing&select=id&limit=1`);
     if (Array.isArray(inFlight) && inFlight.length) {
@@ -648,13 +655,14 @@ async function publishDue() {
       continue;
     }
     // Global per-channel gap: even with several flows targeting one channel,
-    // or a manual publish just before the tick, posts stay >= 5 minutes apart.
+    // or a manual publish just before the tick, keep one post a minute here and
+    // leave longer pacing to the queue itself.
     let lastChannelAt = channelLastPublished.get(channel.chat_id);
-    if (isIntervalDue(now, lastChannelAt, 5)) {
+    if (!lastChannelAt) {
       const lastChannelPosts = await sb(`autoposting_posts?published_chat_id=eq.${channel.chat_id}&status=eq.published&select=published_at&order=published_at.desc&limit=1`);
-      lastChannelAt = lastChannelPosts?.[0]?.published_at || lastChannelAt;
+      lastChannelAt = lastChannelPosts?.[0]?.published_at || null;
     }
-    if (!isIntervalDue(now, lastChannelAt, 5)) {
+    if (lastChannelAt && now.getTime() - new Date(lastChannelAt).getTime() < 60000) {
       log("schedule: channel cooldown, skip flow", flow.name || flow.id);
       continue;
     }
