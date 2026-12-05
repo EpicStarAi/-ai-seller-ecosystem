@@ -103,6 +103,14 @@ function channelSignature(channel) {
   return title || (username ? `@${username}` : "");
 }
 
+// Providers sometimes answer a rewrite request with a refusal instead of a post.
+// Such a reply must never reach the channel: it is a failed generation, not content.
+function looksLikeRefusal(text) {
+  const value = String(text || "").toLowerCase();
+  if (!value.trim()) return true;
+  return /я не можу (допомогти|переписати|виконати)|не можу допомогти з|я не в змозі|як (ші|мовна) модель|i (can't|cannot|can not) (help|assist|rewrite)|не маю можливості (допомогти|переписати)/.test(value);
+}
+
 function ensureChannelSignature(text, signature) {
   const clean = String(text || "").trim();
   if (!signature) return clean;
@@ -231,7 +239,9 @@ async function generateWithFallback(providers, systemPrompt, userText) {
   let lastError = "no_provider";
   for (const cfg of providers) {
     try {
-      return await generateText(cfg.provider, cfg.secret, cfg.model, systemPrompt, userText);
+      const result = await generateText(cfg.provider, cfg.secret, cfg.model, systemPrompt, userText);
+      if (looksLikeRefusal(result?.text)) throw new Error(`${cfg.provider}_refused_rewrite`);
+      return result;
     } catch (error) {
       lastError = error instanceof Error ? error.message : "error";
       log("rewrite: provider failed, trying next", cfg.provider, lastError);
