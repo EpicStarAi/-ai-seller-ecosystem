@@ -207,7 +207,7 @@ export default function AutopostingPanel() {
           <button className="primary" type="submit" disabled={busy || channels.length === 0}>{busy ? <><LoaderCircle className="spin" size={14}/> Сохраняем…</> : <><Save size={14}/> {form.id ? "Сохранить изменения" : "Сохранить настройки потока"}</>}</button>
           {form.id && <button className="secondary" type="button" onClick={reset} disabled={busy}>Отмена</button>}
         </div>
-        <p className="autoposting-footnote"><Clock3 size={14}/> Автопубликация выключена по умолчанию. Если включить её, серверный worker отправляет только одобренные посты в выбранные интервалы или временные слоты.</p>
+        <p className="autoposting-footnote"><Clock3 size={14}/> Автопубликация выключена по умолчанию. Если включить её, серверный worker отправляет одобренные посты сразу после рерайта (в режиме слотов — в заданное время).</p>
       </form>
     </section>
     <section className="panel">
@@ -219,7 +219,7 @@ export default function AutopostingPanel() {
           <div className="autoposting-flow-meta">{flow.auto_publish_enabled
             ? (flow.auto_publish_mode === "slots"
               ? `Автопубликация: слоты ${(Array.isArray(flow.auto_publish_slots) ? flow.auto_publish_slots.join(", ") : "")} (${flow.auto_publish_timezone || "Europe/Kyiv"})`
-              : `Автопубликация: случайный пост, пауза от ${Math.max(5, flow.auto_publish_interval_minutes || 5)} мин.`)
+              : "Автопубликация: сразу после рерайта, не чаще одного поста в минуту.")
             : "Автопубликация выключена — только ручная кнопка"}</div>
           {Array.isArray(flow.post_buttons) && flow.post_buttons.flat().length > 0 ? <div className="autoposting-flow-meta">Кнопки под постом: {flow.post_buttons.flat().map(b => b.text).filter(Boolean).join(" · ")}</div> : null}
           <div className="autoposting-flow-actions"><button className="text-button" onClick={() => edit(flow)}>Редактировать</button><button className="text-button danger" onClick={() => remove(flow.id)} disabled={busy}><Trash2 size={13}/> Удалить</button></div>
