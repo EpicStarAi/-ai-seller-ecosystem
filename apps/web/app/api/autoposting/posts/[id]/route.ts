@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { decryptIntegrationSecret } from "@/lib/integrations/crypto";
-import { generateText, hostedChatProviders, rewriteSystemPrompt, type ChatProvider } from "@/lib/ai/generate";
+import { channelSignature, ensureChannelSignature, generateText, hostedChatProviders, rewriteSystemPrompt, type ChatProvider } from "@/lib/ai/generate";
 import { buildPostReplyMarkup } from "@/lib/telegram/post-buttons";
 import { MEDIA_CAPTION_LIMIT, parsePostMedia, planPublish } from "@/lib/autoposting/media";
 import { readMediaFile } from "@/lib/autoposting/media-server";
@@ -136,7 +136,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       return NextResponse.json({ error: "Этот черновик нельзя переписать." }, { status: 409 });
     }
     const { data: flow } = await ctx.supabase.from("autoposting_flows")
-      .select("ai_prompt,prompt_id,generate_image").eq("id", post.flow_id).eq("organization_id", ctx.organizationId).maybeSingle();
+      .select("ai_prompt,prompt_id,generate_image,channel_id").eq("id", post.flow_id).eq("organization_id", ctx.organizationId).maybeSingle();
     if (!flow) return NextResponse.json({ error: "Поток не найден." }, { status: 404 });
     try {
       let promptText = flow.ai_prompt || "";
@@ -145,33 +145,39 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           .select("prompt_text").eq("id", flow.prompt_id).eq("organization_id", ctx.organizationId).maybeSingle();
         if (saved?.prompt_text) promptText = saved.prompt_text;
       }
+      const { data: channel } = flow.channel_id
+        ? await ctx.supabase.from("telegram_channels").select("title,username")
+            .eq("id", flow.channel_id).eq("organization_id", ctx.organizationId).maybeSingle()
+        : { data: null };
+      const signature = channelSignature(channel);
       const provider = await resolveProvider(ctx.supabase, ctx.organizationId);
       const generated = await generateText({
         provider: provider.provider,
         secret: provider.secret,
-        systemPrompt: rewriteSystemPrompt(promptText),
+        systemPrompt: rewriteSystemPrompt(promptText, signature),
         userText: post.original_text || "[Публикация без текста]",
       });
+      const draftText = ensureChannelSignature(generated.text, signature);
       let media = parsePostMedia(post.media);
       if (flow.generate_image) {
         const openaiSecret = await resolveSecret(ctx.supabase, ctx.organizationId, "openai");
         media = await maybeIllustrate({
           generateImage: true,
           openaiSecret,
-          draftText: generated.text,
+          draftText,
           contentItemId: post.content_item_id,
           media,
         });
       }
       const { error } = await ctx.supabase.from("autoposting_posts").update({
-        draft_text: generated.text, provider: generated.provider, model: generated.model,
+        draft_text: draftText, provider: generated.provider, model: generated.model,
         media, status: "pending_review", last_error: null, updated_at: now,
       }).eq("id", post.id).eq("organization_id", ctx.organizationId);
       if (error) return NextResponse.json({ error: "Не удалось сохранить новый текст." }, { status: 500 });
       return NextResponse.json({
         ok: true,
         status: "pending_review",
-        draftText: generated.text,
+        draftText,
         provider: generated.provider,
         model: generated.model,
         illustration: media.illustration || null,

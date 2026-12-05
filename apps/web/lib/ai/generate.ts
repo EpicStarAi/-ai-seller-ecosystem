@@ -220,15 +220,33 @@ export async function generateText(options: {
   return { text: text.slice(0, 4000), provider, model };
 }
 
-export function rewriteSystemPrompt(flowPrompt: string): string {
+export function channelSignature(channel: { title?: string | null; username?: string | null } | null | undefined): string {
+  if (!channel) return "";
+  const title = String(channel.title || "").trim();
+  const username = String(channel.username || "").trim();
+  if (title && username) return `${title} — @${username}`;
+  return title || (username ? `@${username}` : "");
+}
+
+export function ensureChannelSignature(text: string, signature: string): string {
+  const clean = String(text || "").trim();
+  if (!signature) return clean;
+  const norm = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  if (norm(clean).endsWith(norm(signature))) return clean;
+  return `${clean}\n\n${signature}`;
+}
+
+export function rewriteSystemPrompt(flowPrompt: string, signature?: string): string {
   return [
     "Ты редактор Telegram-канала с новостями. Перепиши исходный пост донора по инструкции канала ниже.",
     "Верни только готовый текст публикации, без предисловия и без кавычек вокруг всего текста.",
     "Не выдумывай факты. Сохрани важные имена, даты, цифры и ссылки.",
     "Не добавляй рекламу, магазины UC, промокоды и розыгрыши.",
+    "Убери подпись канала-донора, ссылки на него и призывы подписаться на него.",
+    signature ? `В конце текста отдельной строкой добавь подпись канала публикации: «${signature}».` : "",
     "Текст должен подходить для Telegram (обычный текст, до 3500 символов).",
     "",
     "Инструкция канала:",
     (flowPrompt || "").trim() || "Пиши коротко, ясно и по-русски, в стиле новостного канала.",
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }

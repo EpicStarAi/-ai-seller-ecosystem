@@ -95,17 +95,35 @@ function decryptSecret(nonce, ciphertext, organizationId, provider) {
   return Buffer.concat([decipher.update(packed.subarray(16)), decipher.final()]).toString("utf8");
 }
 
-function rewriteSystemPrompt(flowPrompt) {
+function channelSignature(channel) {
+  if (!channel) return "";
+  const title = String(channel.title || "").trim();
+  const username = String(channel.username || "").trim();
+  if (title && username) return `${title} — @${username}`;
+  return title || (username ? `@${username}` : "");
+}
+
+function ensureChannelSignature(text, signature) {
+  const clean = String(text || "").trim();
+  if (!signature) return clean;
+  const norm = (value) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  if (norm(clean).endsWith(norm(signature))) return clean;
+  return `${clean}\n\n${signature}`;
+}
+
+function rewriteSystemPrompt(flowPrompt, signature) {
   return [
     "Ты редактор Telegram-канала с новостями. Перепиши исходный пост донора по инструкции канала ниже.",
     "Верни только готовый текст публикации, без предисловия и без кавычек вокруг всего текста.",
     "Не выдумывай факты. Сохрани важные имена, даты, цифры и ссылки.",
     "Не добавляй рекламу, магазины UC, промокоды и розыгрыши.",
+    "Убери подпись канала-донора, ссылки на него и призывы подписаться на него.",
+    signature ? `В конце текста отдельной строкой добавь подпись канала публикации: «${signature}».` : "",
     "Текст должен подходить для Telegram (обычный текст, до 3500 символов).",
     "",
     "Инструкция канала:",
     (flowPrompt || "").trim() || "Пиши коротко, ясно и по-русски, в стиле новостного канала.",
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 function parseAnswer(provider, result) {
@@ -385,7 +403,9 @@ async function rewriteOnce() {
       autoApprove = donorRows?.[0]?.metadata?.auto_publish === true;
       donorCache.set(item.donor_id, autoApprove);
     }
-    const original = [item.title, item.body].filter(Boolean).join("\n\n").trim() || "[Публикация без текста]";
+    // A numeric donor title is a placeholder, not a headline: keep it out of the prompt.
+    const titleForPrompt = /^-\d+$/.test(String(item.title || "").trim()) ? "" : item.title;
+    const original = [titleForPrompt, item.body].filter(Boolean).join("\n\n").trim() || "[Публикация без текста]";
     const ad = detectDonorAd(original);
     const now = new Date().toISOString();
     if (ad.rejected) {
@@ -422,16 +442,21 @@ async function rewriteOnce() {
         const saved = await sb(`user_prompts?id=eq.${flow.prompt_id}&select=prompt_text`);
         if (saved?.[0]?.prompt_text) promptText = saved[0].prompt_text;
       }
+      const channelRows = flow.channel_id
+        ? await sb(`telegram_channels?id=eq.${flow.channel_id}&select=title,username`)
+        : [];
+      const signature = channelSignature(channelRows?.[0]);
       const generated = await generateWithFallback(
         providers,
-        rewriteSystemPrompt(promptText),
+        rewriteSystemPrompt(promptText, signature),
         original,
       );
+      const draftText = ensureChannelSignature(generated.text, signature);
       const openai = providers.find((row) => row.provider === "openai" && row.secret);
       const media = await maybeIllustrate(
         flow.generate_image === true,
         openai?.secret || null,
-        generated.text,
+        draftText,
         item.id,
         extractMedia(item.metadata),
       );
@@ -444,7 +469,7 @@ async function rewriteOnce() {
           content_item_id: item.id,
           status: autoApprove ? "approved" : "pending_review",
           original_text: original.slice(0, 20000),
-          draft_text: generated.text,
+          draft_text: draftText,
           source_url: item.source_url || null,
           media,
           provider: generated.provider,
