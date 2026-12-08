@@ -57,13 +57,14 @@ function supabaseConfig() {
   return { url, key };
 }
 
-async function sb(path, { method = "GET", body, prefer } = {}) {
+async function sb(path, { method = "GET", body, prefer, headers: extraHeaders } = {}) {
   const { url, key } = supabaseConfig();
   const headers = {
     apikey: key,
     Authorization: `Bearer ${key}`,
     Accept: "application/json",
     "Content-Type": "application/json",
+    ...(extraHeaders || {}),
   };
   if (prefer) headers.Prefer = prefer;
   const response = await fetch(`${url}/rest/v1/${path}`, {
@@ -81,6 +82,22 @@ async function sb(path, { method = "GET", body, prefer } = {}) {
     throw new Error(`Supabase HTTP ${response.status}`);
   }
   return data;
+}
+
+// PostgREST caps every response at 1000 rows, so a single GET silently drops the
+// tail of a growing table. Anything that enumerates rows must page through it,
+// otherwise new content items never reach the rewrite backlog.
+async function fetchAll(path, { pageSize = 1000, maxPages = 50 } = {}) {
+  const rows = [];
+  for (let page = 0; page < maxPages; page += 1) {
+    const from = page * pageSize;
+    const batch = await sb(path, { headers: { "Range-Unit": "items", Range: `${from}-${from + pageSize - 1}` } });
+    if (!Array.isArray(batch) || batch.length === 0) return rows;
+    rows.push(...batch);
+    if (batch.length < pageSize) return rows;
+  }
+  log("fetch: page cap reached", path.split("?")[0], rows.length);
+  return rows;
 }
 
 function encryptionKey() {
@@ -384,12 +401,12 @@ async function rewriteOnce() {
   // Oldest-first: a fixed "newest N" window permanently starves items that were
   // skipped once (worker downtime, provider failure), so the backlog must be
   // derived from items that have no draft yet, not from the newest slice.
-  const keys = await sb("telegram_content_items?select=id,flow_id,created_at&order=created_at.asc&limit=5000");
+  const keys = await fetchAll("telegram_content_items?select=id,flow_id,created_at&order=created_at.asc");
   if (!Array.isArray(keys) || keys.length === 0) {
     log("rewrite: no content items");
     return { processed: 0, pending: 0, rejected: 0, skipped: 0 };
   }
-  const existing = await sb("autoposting_posts?select=flow_id,content_item_id");
+  const existing = await fetchAll("autoposting_posts?select=flow_id,content_item_id&order=created_at.asc");
   const seen = new Set((existing || []).map((row) => `${row.flow_id}:${row.content_item_id}`));
   const backlog = keys.filter((row) => !seen.has(`${row.flow_id}:${row.id}`)).slice(0, 8);
   let items = [];
@@ -691,10 +708,28 @@ async function publishDue() {
       : (await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.approved&select=id&limit=1`)) || [];
     const due = flow.auto_publish_mode === "slots" ? scheduledDue : (scheduledDue || pendingApproved.length > 0);
     if (!due) continue;
-    const inFlight = await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.publishing&select=id&limit=1`);
+    const inFlight = await sb(`autoposting_posts?flow_id=eq.${flow.id}&status=eq.publishing&select=id,publishing_started_at&limit=1`);
     if (Array.isArray(inFlight) && inFlight.length) {
-      log("schedule: flow paused by unresolved publishing claim", flow.name || flow.id);
-      continue;
+      // A claim left behind by a crashed or timed-out run used to pause the flow
+      // forever. Give a live send 15 minutes, then release the dead claim as
+      // failed: automatic republishing stays blocked, but the flow moves on.
+      const started = Date.parse(inFlight[0].publishing_started_at || "");
+      const ageMs = Number.isFinite(started) ? now.getTime() - started : Infinity;
+      if (ageMs < 15 * 60 * 1000) {
+        log("schedule: flow paused by unresolved publishing claim", flow.name || flow.id);
+        continue;
+      }
+      await sb(`autoposting_posts?id=eq.${inFlight[0].id}&status=eq.publishing`, {
+        method: "PATCH",
+        prefer: "return=minimal",
+        body: {
+          status: "failed",
+          last_error: `stale publishing claim released after ${Math.round(ageMs / 60000)}m without confirmation`,
+          publishing_started_at: null,
+          updated_at: now.toISOString(),
+        },
+      });
+      log("schedule: released stale publishing claim", flow.name || flow.id);
     }
     const channels = await sb(`telegram_channels?id=eq.${flow.channel_id}&select=id,chat_id,integration_id,can_post_messages`);
     const channel = channels?.[0];
